@@ -1,37 +1,43 @@
-//! Add-on projects on disk: creating them, adding content and exporting a .mcaddon.
+//! Add-on projects on disk: creating them, editing their parts and exporting a .mcaddon.
 //!
 //! Workspace layout:
 //! ```text
 //! <root>/workspace.json            folders the user made
-//! <root>/addons/<slug>/addon.json  everything the app knows about one add-on
-//! <root>/addons/<slug>/BP/...      behavior pack (manifest, items, functions)
-//! <root>/addons/<slug>/RP/...      resource pack (manifest, textures, texts)
+//! <root>/settings.json             author name, Minecraft folder
+//! <root>/addons/<slug>/addon.json  what the app knows about one add-on
+//! <root>/addons/<slug>/BP/...      behavior pack
+//! <root>/addons/<slug>/RP/...      resource pack
 //! <root>/exports/<Name>.mcaddon    finished exports
 //! ```
-//! `addon.json` is the source of truth; manifests, lang files and texture lists are
-//! regenerated from it every time something changes.
+//! `addon.json` holds the parts made with the app's forms. Their files are made
+//! again from it every time something changes. Files the app didn't make (from an
+//! import, or added in the Files view) are left alone; shared files such as the
+//! manifests, the lang file and the texture lists are merged, not replaced.
 
+pub use crate::content::ItemDef;
 use crate::content::{self, BlockDef, EntityDef, RecipeDef};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-fn io<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
+pub fn io<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ItemDef {
-    /// Short id without namespace, e.g. `ruby`.
-    pub id: String,
-    pub display_name: String,
-    pub max_stack: u32,
-    /// Creative menu category: construction, equipment, items, nature.
-    pub category: String,
+pub(crate) fn new_uuid() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+pub(crate) fn default_script_version() -> String {
+    "2.0.0".into()
+}
+
+pub(crate) fn default_script_entry() -> String {
+    "scripts/main.js".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -46,10 +52,22 @@ pub struct AddonMeta {
     pub bp_module_uuid: String,
     pub rp_uuid: String,
     pub rp_module_uuid: String,
+    #[serde(default = "new_uuid")]
+    pub script_module_uuid: String,
+    #[serde(default)]
+    pub scripts: bool,
+    #[serde(default = "default_script_version")]
+    pub script_version: String,
+    #[serde(default = "default_script_entry")]
+    pub script_entry: String,
     #[serde(default)]
     pub folder: Option<String>,
     #[serde(default)]
     pub created: u64,
+    #[serde(default)]
+    pub imported: bool,
+    #[serde(default)]
+    pub showcase: String,
     #[serde(default)]
     pub items: Vec<ItemDef>,
     #[serde(default)]
@@ -61,7 +79,7 @@ pub struct AddonMeta {
 }
 
 /// The kinds of things you can add to an add-on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Item,
     Block,
@@ -89,24 +107,129 @@ impl Part {
     }
 }
 
-impl AddonMeta {
-    pub fn part_ids(&self, part: Part) -> Vec<String> {
-        match part {
-            Part::Item => self.items.iter().map(|x| x.id.clone()).collect(),
-            Part::Block => self.blocks.iter().map(|x| x.id.clone()).collect(),
-            Part::Entity => self.entities.iter().map(|x| x.id.clone()).collect(),
-            Part::Recipe => self.recipes.iter().map(|x| x.id.clone()).collect(),
+/// One part with its settings, as the editors pass it around.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartDef {
+    Item(ItemDef),
+    Block(BlockDef),
+    Entity(EntityDef),
+    Recipe(RecipeDef),
+}
+
+impl PartDef {
+    pub fn part(&self) -> Part {
+        match self {
+            PartDef::Item(_) => Part::Item,
+            PartDef::Block(_) => Part::Block,
+            PartDef::Entity(_) => Part::Entity,
+            PartDef::Recipe(_) => Part::Recipe,
         }
+    }
+    pub fn id(&self) -> &str {
+        match self {
+            PartDef::Item(x) => &x.id,
+            PartDef::Block(x) => &x.id,
+            PartDef::Entity(x) => &x.id,
+            PartDef::Recipe(x) => &x.id,
+        }
+    }
+    pub fn id_mut(&mut self) -> &mut String {
+        match self {
+            PartDef::Item(x) => &mut x.id,
+            PartDef::Block(x) => &mut x.id,
+            PartDef::Entity(x) => &mut x.id,
+            PartDef::Recipe(x) => &mut x.id,
+        }
+    }
+    pub fn display_name(&self) -> String {
+        match self {
+            PartDef::Item(x) => x.display_name.clone(),
+            PartDef::Block(x) => x.display_name.clone(),
+            PartDef::Entity(x) => x.display_name.clone(),
+            PartDef::Recipe(x) => format!("{} → {}", x.kind.label(), x.result),
+        }
+    }
+    /// The main JSON file of this part, as it will be written.
+    pub fn json(&self, ns: &str) -> Result<Value> {
+        match self {
+            PartDef::Item(x) => content::item_json(ns, x),
+            PartDef::Block(x) => content::block_json(ns, x),
+            PartDef::Entity(x) => content::entity_behavior_json(ns, x),
+            PartDef::Recipe(x) => content::recipe_json(ns, x),
+        }
+    }
+}
+
+pub fn part_bp_file(part: Part, id: &str) -> String {
+    match part {
+        Part::Item => format!("items/{id}.json"),
+        Part::Block => format!("blocks/{id}.json"),
+        Part::Entity => format!("entities/{id}.json"),
+        Part::Recipe => format!("recipes/{id}.json"),
+    }
+}
+
+impl AddonMeta {
+    pub fn parts(&self, part: Part) -> Vec<PartDef> {
+        match part {
+            Part::Item => self.items.iter().cloned().map(PartDef::Item).collect(),
+            Part::Block => self.blocks.iter().cloned().map(PartDef::Block).collect(),
+            Part::Entity => self.entities.iter().cloned().map(PartDef::Entity).collect(),
+            Part::Recipe => self.recipes.iter().cloned().map(PartDef::Recipe).collect(),
+        }
+    }
+    pub fn get_part(&self, part: Part, id: &str) -> Option<PartDef> {
+        self.parts(part).into_iter().find(|p| p.id() == id)
+    }
+    pub fn part_ids(&self, part: Part) -> Vec<String> {
+        self.parts(part).iter().map(|p| p.id().to_string()).collect()
     }
     pub fn part_count(&self) -> usize {
         self.items.len() + self.blocks.len() + self.entities.len() + self.recipes.len()
     }
     /// Items and blocks share one id space in the game.
-    fn id_taken(&self, part: Part, id: &str) -> bool {
+    fn id_taken(&self, part: Part, id: &str, except: Option<&str>) -> bool {
+        let clash = |p: Part| self.part_ids(p).iter().any(|x| x == id && Some(x.as_str()) != except);
         match part {
-            Part::Item | Part::Block => self.items.iter().any(|x| x.id == id) || self.blocks.iter().any(|x| x.id == id),
-            _ => self.part_ids(part).iter().any(|x| x == id),
+            Part::Item | Part::Block => clash(Part::Item) || clash(Part::Block),
+            p => clash(p),
         }
+    }
+    fn remove(&mut self, part: Part, id: &str) {
+        match part {
+            Part::Item => self.items.retain(|x| x.id != id),
+            Part::Block => self.blocks.retain(|x| x.id != id),
+            Part::Entity => self.entities.retain(|x| x.id != id),
+            Part::Recipe => self.recipes.retain(|x| x.id != id),
+        }
+    }
+    fn put(&mut self, def: PartDef, at: Option<usize>) {
+        macro_rules! put {
+            ($v:expr, $x:expr) => {
+                match at {
+                    Some(i) if i <= $v.len() => $v.insert(i, $x),
+                    _ => $v.push($x),
+                }
+            };
+        }
+        match def {
+            PartDef::Item(x) => put!(self.items, x),
+            PartDef::Block(x) => put!(self.blocks, x),
+            PartDef::Entity(x) => put!(self.entities, x),
+            PartDef::Recipe(x) => put!(self.recipes, x),
+        }
+    }
+    fn index_of(&self, part: Part, id: &str) -> Option<usize> {
+        self.part_ids(part).iter().position(|x| x == id)
+    }
+    pub fn version_string(&self) -> String {
+        let v = self.version;
+        format!("{}.{}.{}", v[0], v[1], v[2])
+    }
+    /// The ids of this add-on's own items and blocks, for recipes and drops.
+    pub fn own_ids(&self) -> Vec<String> {
+        let ns = &self.namespace;
+        self.items.iter().map(|x| format!("{ns}:{}", x.id)).chain(self.blocks.iter().map(|x| format!("{ns}:{}", x.id))).collect()
     }
 }
 
@@ -125,11 +248,27 @@ impl Addon {
         self.dir.join("RP")
     }
     pub fn version_string(&self) -> String {
-        let v = self.meta.version;
-        format!("{}.{}.{}", v[0], v[1], v[2])
+        self.meta.version_string()
     }
     pub fn tick_functions(&self) -> Vec<String> {
         read_tick(&self.bp_dir())
+    }
+    pub fn pack_icon(&self) -> PathBuf {
+        self.bp_dir().join("pack_icon.png")
+    }
+    /// Texture files a part uses, in the resource pack.
+    pub fn textures_of(&self, def: &PartDef) -> Vec<(String, PathBuf)> {
+        let ns = &self.meta.namespace;
+        match def {
+            PartDef::Item(x) => vec![("Texture".into(), self.rp_dir().join(format!("textures/items/{ns}_{}.png", x.id)))],
+            PartDef::Block(x) => {
+                let keys = x.texture_keys(ns);
+                let labels = if keys.len() == 3 { vec!["Sides", "Top", "Bottom"] } else { vec!["All sides"] };
+                labels.into_iter().zip(keys).map(|(l, k)| (l.to_string(), self.rp_dir().join(format!("textures/blocks/{k}.png")))).collect()
+            }
+            PartDef::Entity(x) => vec![("Skin".into(), self.rp_dir().join(format!("textures/entity/{ns}_{}.png", x.id)))],
+            PartDef::Recipe(_) => vec![],
+        }
     }
 }
 
@@ -187,18 +326,11 @@ pub fn file_safe(s: &str) -> String {
     }
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn new_uuid() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
-fn write_json(path: &Path, value: &Value) -> Result<()> {
+pub fn write_json(path: &Path, value: &Value) -> Result<()> {
     if let Some(p) = path.parent() {
         fs::create_dir_all(p).map_err(io("create folder"))?;
     }
@@ -206,12 +338,61 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     fs::write(path, text + "\n").map_err(io("write file"))
 }
 
+/// Reads JSON that may have comments, as Bedrock files often do.
+pub fn read_json(path: &Path) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    parse_json_lenient(&text).ok()
+}
+
+pub fn parse_json_lenient(text: &str) -> std::result::Result<Value, serde_json::Error> {
+    let text = text.trim_start_matches('\u{feff}');
+    match serde_json::from_str(text) {
+        Ok(v) => Ok(v),
+        Err(e) => serde_json::from_str(&strip_comments(text)).map_err(|_| e),
+    }
+}
+
+/// Removes // and /* */ comments outside strings.
+pub fn strip_comments(s: &str) -> String {
+    let b: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut in_str) = (0, false);
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            out.push(c);
+            if c == '\\' && i + 1 < b.len() {
+                out.push(b[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '/' && b.get(i + 1) == Some(&'/') {
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        } else if c == '/' && b.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Default place for the workspace: Documents\Bedrock Addon Maker.
 pub fn default_root() -> PathBuf {
-    dirs::document_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Bedrock Addon Maker")
+    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")).join("Bedrock Addon Maker")
 }
 
 impl Workspace {
@@ -271,23 +452,16 @@ impl Workspace {
     pub fn delete_folder(&mut self, name: &str) -> Result<()> {
         self.folders.retain(|f| f != name);
         self.save_workspace()?;
-        let slugs: Vec<String> = self
-            .addons
-            .iter()
-            .filter(|a| a.meta.folder.as_deref() == Some(name))
-            .map(|a| a.slug.clone())
-            .collect();
+        let slugs: Vec<String> =
+            self.addons.iter().filter(|a| a.meta.folder.as_deref() == Some(name)).map(|a| a.slug.clone()).collect();
         for s in slugs {
             self.move_to_folder(&s, None)?;
         }
-        self.save_workspace()
+        Ok(())
     }
 
-    pub fn create_addon(&mut self, new: &NewAddon) -> Result<String> {
-        let name = new.name.trim();
-        if name.is_empty() {
-            return Err("Give the add-on a name.".into());
-        }
+    /// A free folder name under addons/ for a new add-on.
+    pub(crate) fn free_slug(&self, name: &str) -> String {
         let base = identifier(name);
         let mut slug = base.clone();
         let mut n = 2;
@@ -295,6 +469,15 @@ impl Workspace {
             slug = format!("{base}_{n}");
             n += 1;
         }
+        slug
+    }
+
+    pub fn create_addon(&mut self, new: &NewAddon) -> Result<String> {
+        let name = new.name.trim();
+        if name.is_empty() {
+            return Err("Give the add-on a name.".into());
+        }
+        let slug = self.free_slug(name);
         let namespace = if new.namespace.trim().is_empty() {
             identifier(if new.author.trim().is_empty() { name } else { &new.author })
         } else {
@@ -311,8 +494,14 @@ impl Workspace {
             bp_module_uuid: new_uuid(),
             rp_uuid: new_uuid(),
             rp_module_uuid: new_uuid(),
+            script_module_uuid: new_uuid(),
+            scripts: false,
+            script_version: default_script_version(),
+            script_entry: default_script_entry(),
             folder: new.folder.clone(),
             created: now_secs(),
+            imported: false,
+            showcase: String::new(),
             items: vec![],
             blocks: vec![],
             entities: vec![],
@@ -325,7 +514,7 @@ impl Workspace {
         Ok(slug)
     }
 
-    fn update<F: FnOnce(&mut AddonMeta) -> Result<()>>(&mut self, slug: &str, f: F) -> Result<()> {
+    pub(crate) fn update<F: FnOnce(&mut AddonMeta) -> Result<()>>(&mut self, slug: &str, f: F) -> Result<()> {
         let mut addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
         f(&mut addon.meta)?;
         write_addon(&addon)?;
@@ -346,121 +535,150 @@ impl Workspace {
         })
     }
 
-    pub fn edit_info(&mut self, slug: &str, name: &str, description: &str) -> Result<()> {
-        let name = name.trim().to_string();
+    /// Saves the pack settings (name, description, author, version, game version, scripts).
+    pub fn save_settings(&mut self, slug: &str, new: &AddonMeta) -> Result<()> {
+        let name = new.name.trim().to_string();
         if name.is_empty() {
             return Err("Give the add-on a name.".into());
         }
-        let description = description.trim().to_string();
+        let ns = identifier(&new.namespace);
+        let script_version = new.script_version.trim().to_string();
+        if new.scripts && script_version.split('.').count() < 3 {
+            return Err("The script API version should look like 2.0.0.".into());
+        }
+        let n = new.clone();
         self.update(slug, |m| {
+            if ns != m.namespace && m.part_count() > 0 {
+                return Err("You can't change the namespace after adding parts, because their ids use it.".into());
+            }
             m.name = name;
-            m.description = description;
+            m.namespace = ns;
+            m.description = n.description.trim().to_string();
+            m.author = n.author.trim().to_string();
+            m.version = n.version;
+            m.min_engine = n.min_engine;
+            m.scripts = n.scripts;
+            m.script_version = script_version;
             Ok(())
         })
     }
 
-    pub fn add_item(&mut self, slug: &str, item: ItemDef) -> Result<()> {
-        let id = identifier(if item.id.trim().is_empty() { &item.display_name } else { &item.id });
-        if item.display_name.trim().is_empty() {
-            return Err("Give the item a name.".into());
-        }
-        let item = ItemDef {
-            id,
-            display_name: item.display_name.trim().to_string(),
-            max_stack: item.max_stack.clamp(1, 64),
-            category: item.category,
+    pub fn save_showcase(&mut self, slug: &str, text: &str) -> Result<()> {
+        let t = text.to_string();
+        self.update(slug, |m| {
+            m.showcase = t;
+            Ok(())
+        })
+    }
+
+    /// Adds a new part (`old_id` None) or saves an edited one.
+    /// Returns the id it was saved under.
+    pub fn save_part(&mut self, slug: &str, old_id: Option<&str>, def: PartDef) -> Result<String> {
+        let addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
+        let part = def.part();
+        let mut def = def;
+        // Fill in and clean the id.
+        let base = match &def {
+            PartDef::Recipe(r) if r.id.trim().is_empty() => r.result.split(':').last().unwrap_or("recipe").to_string(),
+            d if d.id().trim().is_empty() => d.display_name(),
+            d => d.id().to_string(),
         };
-        self.update(slug, |m| {
-            if m.id_taken(Part::Item, &item.id) {
-                return Err(format!("This add-on already has an item or block with the id \"{}\".", item.id));
+        *def.id_mut() = identifier(&base);
+        match &mut def {
+            PartDef::Item(x) => {
+                if x.display_name.trim().is_empty() {
+                    return Err("Give the item a name.".into());
+                }
+                x.display_name = x.display_name.trim().to_string();
+                x.max_stack = x.max_stack.clamp(1, 64);
             }
-            m.items.push(item);
-            Ok(())
-        })
-    }
-
-    pub fn add_block(&mut self, slug: &str, b: BlockDef) -> Result<()> {
-        if b.display_name.trim().is_empty() {
-            return Err("Give the block a name.".into());
+            PartDef::Block(x) => {
+                if x.display_name.trim().is_empty() {
+                    return Err("Give the block a name.".into());
+                }
+                x.display_name = x.display_name.trim().to_string();
+                x.light = x.light.min(15);
+                x.light_dampening = x.light_dampening.min(15);
+                x.destroy_time = x.destroy_time.clamp(0.0, 100.0);
+                if x.drops == "item" && x.drop_item.trim().is_empty() {
+                    return Err("Pick which item the block drops.".into());
+                }
+            }
+            PartDef::Entity(x) => {
+                if x.display_name.trim().is_empty() {
+                    return Err("Give the entity a name.".into());
+                }
+                x.display_name = x.display_name.trim().to_string();
+                x.health = x.health.clamp(1, 1000);
+                if x.model == "custom" && x.geometry.trim().is_empty() {
+                    return Err("Import a Blockbench model first, or pick the built-in model.".into());
+                }
+            }
+            PartDef::Recipe(x) => x.grid.resize(9, String::new()),
         }
-        let b = BlockDef {
-            id: identifier(if b.id.trim().is_empty() { &b.display_name } else { &b.id }),
-            display_name: b.display_name.trim().to_string(),
-            light: b.light.min(15),
-            destroy_time: b.destroy_time.clamp(0.0, 100.0),
-            ..b
-        };
-        self.update(slug, |m| {
-            if m.id_taken(Part::Block, &b.id) {
-                return Err(format!("This add-on already has an item or block with the id \"{}\".", b.id));
-            }
-            m.blocks.push(b);
-            Ok(())
-        })
-    }
-
-    pub fn add_entity(&mut self, slug: &str, e: EntityDef) -> Result<()> {
-        if e.display_name.trim().is_empty() {
-            return Err("Give the entity a name.".into());
-        }
-        let e = EntityDef {
-            id: identifier(if e.id.trim().is_empty() { &e.display_name } else { &e.id }),
-            display_name: e.display_name.trim().to_string(),
-            health: e.health.clamp(1, 1000),
-            ..e
-        };
-        self.update(slug, |m| {
-            if m.id_taken(Part::Entity, &e.id) {
-                return Err(format!("This add-on already has an entity with the id \"{}\".", e.id));
-            }
-            m.entities.push(e);
-            Ok(())
-        })
-    }
-
-    pub fn add_recipe(&mut self, slug: &str, r: RecipeDef) -> Result<()> {
-        let ns = self.get(slug).map(|a| a.meta.namespace.clone()).ok_or("That add-on no longer exists.")?;
-        let mut r = r;
-        let from_result = r.result.split(':').last().unwrap_or("recipe").to_string();
-        r.id = identifier(if r.id.trim().is_empty() { &from_result } else { &r.id });
-        r.grid.resize(9, String::new());
-        content::recipe_json(&ns, &r)?; // checks the recipe is complete
-        self.update(slug, |m| {
-            let base = r.id.clone();
+        def.json(&addon.meta.namespace)?; // checks the part is complete
+        let mut new_id = def.id().to_string();
+        if part == Part::Recipe && old_id.is_none() {
+            let base = new_id.clone();
             let mut n = 2;
-            while m.id_taken(Part::Recipe, &r.id) {
-                r.id = format!("{base}_{n}");
+            while addon.meta.id_taken(part, &new_id, None) || addon.bp_dir().join(part_bp_file(part, &new_id)).exists() {
+                new_id = format!("{base}_{n}");
                 n += 1;
             }
-            m.recipes.push(r);
+            *def.id_mut() = new_id.clone();
+        }
+        if addon.meta.id_taken(part, &new_id, old_id) {
+            return Err(match part {
+                Part::Item | Part::Block => format!("This add-on already has an item or block with the id \"{new_id}\"."),
+                _ => format!("This add-on already has a {} with the id \"{new_id}\".", part.name().to_lowercase()),
+            });
+        }
+        let renamed = old_id.is_some_and(|o| o != new_id);
+        if (old_id.is_none() || renamed) && addon.bp_dir().join(part_bp_file(part, &new_id)).exists() {
+            return Err(format!(
+                "There is already a file BP/{} that the app didn't make. Pick another id, or edit that file in the Files view.",
+                part_bp_file(part, &new_id)
+            ));
+        }
+        if let (Some(old), true) = (old_id, renamed) {
+            remove_part_files(&addon, part, old);
+            // Keep the textures you painted: move them to the new id.
+            if let Some(old_def) = addon.meta.get_part(part, old) {
+                let olds = addon.textures_of(&old_def);
+                let news = addon.textures_of(&def);
+                for ((_, from), (_, to)) in olds.iter().zip(news.iter()) {
+                    if from.exists() && !to.exists() {
+                        let _ = fs::create_dir_all(to.parent().unwrap());
+                        let _ = fs::rename(from, to);
+                    }
+                }
+            }
+        }
+        self.update(slug, |m| {
+            let at = old_id.and_then(|o| m.index_of(part, o));
+            if let Some(o) = old_id {
+                m.remove(part, o);
+            }
+            m.put(def, at);
             Ok(())
-        })
+        })?;
+        Ok(new_id)
     }
 
     /// Removes a part and the files that were made for it (textures are kept).
     pub fn remove_part(&mut self, slug: &str, part: Part, id: &str) -> Result<()> {
         let addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
-        let ns = &addon.meta.namespace;
-        let files: Vec<PathBuf> = match part {
-            Part::Item => vec![addon.bp_dir().join("items").join(format!("{id}.json"))],
-            Part::Block => vec![addon.bp_dir().join("blocks").join(format!("{id}.json"))],
-            Part::Entity => vec![
-                addon.bp_dir().join("entities").join(format!("{id}.json")),
-                addon.rp_dir().join("entity").join(format!("{id}.entity.json")),
-                addon.rp_dir().join("models/entity").join(format!("{ns}_{id}.geo.json")),
-            ],
-            Part::Recipe => vec![addon.bp_dir().join("recipes").join(format!("{id}.json"))],
-        };
-        for f in files {
-            let _ = fs::remove_file(f);
-        }
+        remove_part_files(&addon, part, id);
         self.update(slug, |m| {
-            match part {
-                Part::Item => m.items.retain(|x| x.id != id),
-                Part::Block => m.blocks.retain(|x| x.id != id),
-                Part::Entity => m.entities.retain(|x| x.id != id),
-                Part::Recipe => m.recipes.retain(|x| x.id != id),
-            }
+            m.remove(part, id);
+            Ok(())
+        })
+    }
+
+    /// Stops the app from managing a part: its files stay, and you edit them in the Files view.
+    pub fn detach_part(&mut self, slug: &str, part: Part, id: &str) -> Result<()> {
+        self.update(slug, |m| {
+            m.remove(part, id);
             Ok(())
         })
     }
@@ -468,7 +686,10 @@ impl Workspace {
     /// Adds a function that runs every game tick (BP/functions/tick.json).
     pub fn add_tick_function(&mut self, slug: &str, name: &str) -> Result<()> {
         let addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
-        let name = identifier(name);
+        let name = name.trim().trim_end_matches(".mcfunction").to_lowercase().replace(' ', "_");
+        if name.is_empty() || name.contains("..") || name.starts_with('/') || name.contains('\\') {
+            return Err("Give the function a name like main or ruby/tick.".into());
+        }
         let functions = addon.bp_dir().join("functions");
         let mut values = read_tick(&addon.bp_dir());
         if values.contains(&name) {
@@ -476,7 +697,7 @@ impl Workspace {
         }
         let file = functions.join(format!("{name}.mcfunction"));
         if !file.exists() {
-            fs::create_dir_all(&functions).map_err(io("create functions folder"))?;
+            fs::create_dir_all(file.parent().unwrap()).map_err(io("create functions folder"))?;
             fs::write(&file, format!("# {name}: runs every game tick\n# Put one command per line, e.g.\n# effect @a night_vision 15 0 true\n"))
                 .map_err(io("write function"))?;
         }
@@ -489,6 +710,16 @@ impl Workspace {
         let mut values = read_tick(&addon.bp_dir());
         values.retain(|v| v != name);
         write_json(&addon.bp_dir().join("functions").join("tick.json"), &json!({ "values": values }))
+    }
+
+    pub fn set_pack_icon(&mut self, slug: &str, png: &[u8]) -> Result<()> {
+        let addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
+        let img = image::load_from_memory(png).map_err(|e| format!("That picture can't be read: {e}"))?;
+        let img = img.resize_exact(256, 256, image::imageops::FilterType::Nearest);
+        for dir in [addon.bp_dir(), addon.rp_dir()] {
+            img.save(dir.join("pack_icon.png")).map_err(io("save pack icon"))?;
+        }
+        Ok(())
     }
 
     pub fn delete_addon(&mut self, slug: &str) -> Result<()> {
@@ -527,189 +758,278 @@ impl Workspace {
     }
 }
 
+fn remove_part_files(addon: &Addon, part: Part, id: &str) {
+    let ns = &addon.meta.namespace;
+    let mut files = vec![addon.bp_dir().join(part_bp_file(part, id))];
+    match part {
+        Part::Block => files.push(addon.bp_dir().join(format!("loot_tables/blocks/{id}.json"))),
+        Part::Entity => {
+            files.push(addon.rp_dir().join(format!("entity/{id}.entity.json")));
+            if addon.meta.entities.iter().any(|e| e.id == id && e.model != "custom") {
+                files.push(addon.rp_dir().join(format!("models/entity/{ns}_{id}.geo.json")));
+            }
+            files.push(addon.bp_dir().join(format!("loot_tables/entities/{id}.json")));
+            files.push(addon.bp_dir().join(format!("spawn_rules/{id}.json")));
+        }
+        _ => {}
+    }
+    for f in files {
+        let _ = fs::remove_file(f);
+    }
+}
+
 fn read_tick(bp: &Path) -> Vec<String> {
-    fs::read_to_string(bp.join("functions").join("tick.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    read_json(&bp.join("functions").join("tick.json"))
         .and_then(|v| v.get("values").cloned())
         .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default()
 }
 
-pub fn bp_manifest(m: &AddonMeta) -> Value {
-    json!({
-        "format_version": 2,
-        "header": {
-            "name": format!("{} BP", m.name),
-            "description": m.description,
-            "uuid": m.bp_uuid,
-            "version": m.version,
-            "min_engine_version": m.min_engine
-        },
-        "modules": [{ "type": "data", "uuid": m.bp_module_uuid, "version": m.version }],
-        "dependencies": [{ "uuid": m.rp_uuid, "version": m.version }],
-        "metadata": { "authors": if m.author.is_empty() { vec![] } else { vec![m.author.clone()] } }
-    })
-}
+/// Makes or updates a manifest, keeping anything in it the app doesn't manage.
+fn merge_manifest(path: &Path, m: &AddonMeta, bp: bool) -> Result<()> {
+    let mut v = read_json(path).filter(|v| v.is_object()).unwrap_or_else(|| json!({ "format_version": 2 }));
+    if v.get("format_version").is_none() {
+        v["format_version"] = json!(2);
+    }
+    let strings = v["format_version"] == json!(3) || v["header"]["version"].is_string();
+    let ver = if strings { json!(m.version_string()) } else { json!(m.version) };
+    let (uuid, module_uuid, module_type, other) = if bp {
+        (&m.bp_uuid, &m.bp_module_uuid, "data", &m.rp_uuid)
+    } else {
+        (&m.rp_uuid, &m.rp_module_uuid, "resources", &m.bp_uuid)
+    };
+    if !v["header"].is_object() {
+        v["header"] = json!({});
+    }
+    let h = &mut v["header"];
+    h["name"] = json!(if m.imported { m.name.clone() } else { format!("{} {}", m.name, if bp { "BP" } else { "RP" }) });
+    h["description"] = json!(m.description);
+    h["uuid"] = json!(uuid);
+    h["version"] = ver.clone();
+    let me = match h.get("min_engine_version") {
+        Some(Value::String(_)) => json!(format!("{}.{}.{}", m.min_engine[0], m.min_engine[1], m.min_engine[2])),
+        _ => json!(m.min_engine),
+    };
+    h["min_engine_version"] = me;
 
-pub fn rp_manifest(m: &AddonMeta) -> Value {
-    json!({
-        "format_version": 2,
-        "header": {
-            "name": format!("{} RP", m.name),
-            "description": m.description,
-            "uuid": m.rp_uuid,
-            "version": m.version,
-            "min_engine_version": m.min_engine
-        },
-        "modules": [{ "type": "resources", "uuid": m.rp_module_uuid, "version": m.version }],
-        "dependencies": [{ "uuid": m.bp_uuid, "version": m.version }],
-        "metadata": { "authors": if m.author.is_empty() { vec![] } else { vec![m.author.clone()] } }
-    })
-}
+    // modules: keep others, make sure ours is there
+    let mut modules: Vec<Value> = v["modules"].as_array().cloned().unwrap_or_default();
+    modules.retain(|x| x["uuid"] != json!(module_uuid) && !(bp && x["uuid"] == json!(m.script_module_uuid)));
+    modules.insert(0, json!({ "type": module_type, "uuid": module_uuid, "version": ver }));
+    if bp && m.scripts {
+        modules.push(json!({
+            "type": "script", "language": "javascript", "uuid": m.script_module_uuid,
+            "version": ver, "entry": m.script_entry
+        }));
+    }
+    v["modules"] = json!(modules);
 
-pub fn item_json(m: &AddonMeta, item: &ItemDef) -> Value {
-    let full = format!("{}:{}", m.namespace, item.id);
-    json!({
-        "format_version": "1.21.40",
-        "minecraft:item": {
-            "description": {
-                "identifier": full,
-                "menu_category": { "category": item.category }
-            },
-            "components": {
-                "minecraft:icon": { "textures": { "default": texture_key(m, item) } },
-                "minecraft:display_name": { "value": format!("item.{full}.name") },
-                "minecraft:max_stack_size": item.max_stack
-            }
+    let mut deps: Vec<Value> = v["dependencies"].as_array().cloned().unwrap_or_default();
+    deps.retain(|d| d["uuid"] != json!(other) && !(bp && d["module_name"] == json!("@minecraft/server")));
+    deps.insert(0, json!({ "uuid": other, "version": ver }));
+    if bp && m.scripts {
+        deps.push(json!({ "module_name": "@minecraft/server", "version": m.script_version }));
+    }
+    v["dependencies"] = json!(deps);
+    if !m.author.is_empty() {
+        if !v["metadata"].is_object() {
+            v["metadata"] = json!({});
         }
-    })
+        v["metadata"]["authors"] = json!([m.author]);
+    }
+    write_json(path, &v)
 }
 
-fn texture_key(m: &AddonMeta, item: &ItemDef) -> String {
-    format!("{}_{}", m.namespace, item.id)
+/// Updates a texture list (item_texture.json, terrain_texture.json), keeping other entries.
+fn merge_texture_list(path: &Path, base: Value, ours: Map<String, Value>) -> Result<()> {
+    if ours.is_empty() && !path.exists() {
+        return Ok(());
+    }
+    let mut v = read_json(path).filter(|v| v.is_object()).unwrap_or(base);
+    if !v["texture_data"].is_object() {
+        v["texture_data"] = json!({});
+    }
+    for (k, val) in ours {
+        v["texture_data"][k] = val;
+    }
+    write_json(path, &v)
 }
+
+/// Writes the lang file: lines the app makes, plus any other lines already in it.
+/// Lines for this add-on's namespace that no part makes any more are dropped.
+fn merge_lang(path: &Path, ours: &[(String, String)], ns: &str) -> Result<()> {
+    let old = fs::read_to_string(path).unwrap_or_default();
+    let keys: Vec<&str> = ours.iter().map(|(k, _)| k.as_str()).collect();
+    let mine = |k: &str| {
+        [format!("item.{ns}:"), format!("tile.{ns}:"), format!("entity.{ns}:"), format!("item.spawn_egg.entity.{ns}:")]
+            .iter()
+            .any(|p| k.starts_with(p.as_str()))
+    };
+    let mut out = String::new();
+    for (k, v) in ours {
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    for line in old.lines() {
+        let key = line.split('=').next().unwrap_or("").trim();
+        if line.trim().is_empty() || keys.contains(&key) || mine(key) {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).map_err(io("create texts"))?;
+    }
+    fs::write(path, out).map_err(io("write lang"))
+}
+
+fn write_png_if_missing(path: &Path, png: impl FnOnce() -> Vec<u8>) -> Result<()> {
+    if !path.exists() {
+        fs::create_dir_all(path.parent().unwrap()).map_err(io("create textures"))?;
+        fs::write(path, png()).map_err(io("write texture"))?;
+    }
+    Ok(())
+}
+
+pub const SAMPLE_SCRIPT: &str = r#"import { world, system } from "@minecraft/server";
+
+// Runs once when a player joins the world.
+world.afterEvents.playerSpawn.subscribe((event) => {
+  if (event.initialSpawn) {
+    event.player.sendMessage("Hello from my add-on!");
+  }
+});
+
+// Runs every second (20 ticks).
+system.runInterval(() => {
+  // Your code here
+}, 20);
+"#;
 
 /// Writes every generated file of an add-on from its `addon.json` data.
 pub fn write_addon(addon: &Addon) -> Result<()> {
     let m = &addon.meta;
+    let ns = &m.namespace;
     let bp = addon.bp_dir();
     let rp = addon.rp_dir();
     fs::create_dir_all(&bp).map_err(io("create behavior pack"))?;
     fs::create_dir_all(&rp).map_err(io("create resource pack"))?;
     write_json(&addon.dir.join("addon.json"), &serde_json::to_value(m).map_err(io("json"))?)?;
-    write_json(&bp.join("manifest.json"), &bp_manifest(m))?;
-    write_json(&rp.join("manifest.json"), &rp_manifest(m))?;
+    merge_manifest(&bp.join("manifest.json"), m, true)?;
+    merge_manifest(&rp.join("manifest.json"), m, false)?;
 
-    let icon = crate::art::pack_icon_png();
     for dir in [&bp, &rp] {
-        let p = dir.join("pack_icon.png");
-        if !p.exists() {
-            fs::write(&p, &icon).map_err(io("write pack icon"))?;
+        write_png_if_missing(&dir.join("pack_icon.png"), crate::art::pack_icon_png)?;
+    }
+    if m.scripts {
+        let main = bp.join(&m.script_entry);
+        if !main.exists() {
+            fs::create_dir_all(main.parent().unwrap()).map_err(io("create scripts"))?;
+            fs::write(&main, SAMPLE_SCRIPT).map_err(io("write script"))?;
         }
     }
 
     // Texts
-    let mut lang = format!("pack.name={}\npack.description={}\n", m.name, m.description);
+    let mut lang = vec![("pack.name".to_string(), m.name.clone()), ("pack.description".to_string(), m.description.clone())];
     for it in &m.items {
-        lang.push_str(&format!("item.{}:{}.name={}\n", m.namespace, it.id, it.display_name));
+        lang.push((format!("item.{ns}:{}.name", it.id), it.display_name.clone()));
     }
     for b in &m.blocks {
-        lang.push_str(&format!("tile.{}:{}.name={}\n", m.namespace, b.id, b.display_name));
+        lang.push((format!("tile.{ns}:{}.name", b.id), b.display_name.clone()));
     }
     for e in &m.entities {
-        lang.push_str(&format!("entity.{}:{}.name={}\n", m.namespace, e.id, e.display_name));
-        lang.push_str(&format!("item.spawn_egg.entity.{}:{}.name=Spawn {}\n", m.namespace, e.id, e.display_name));
+        lang.push((format!("entity.{ns}:{}.name", e.id), e.display_name.clone()));
+        lang.push((format!("item.spawn_egg.entity.{ns}:{}.name", e.id), format!("Spawn {}", e.display_name)));
     }
     for dir in [&bp, &rp] {
-        let texts = dir.join("texts");
-        fs::create_dir_all(&texts).map_err(io("create texts"))?;
-        fs::write(texts.join("en_US.lang"), &lang).map_err(io("write lang"))?;
-        write_json(&texts.join("languages.json"), &json!(["en_US"]))?;
+        merge_lang(&dir.join("texts/en_US.lang"), &lang, if m.imported { "\u{0}" } else { ns })?;
+        let langs = dir.join("texts/languages.json");
+        if !langs.exists() {
+            write_json(&langs, &json!(["en_US"]))?;
+        }
     }
 
     // Items
-    let mut texture_data = serde_json::Map::new();
+    let mut item_tex = Map::new();
     for it in &m.items {
-        write_json(&bp.join("items").join(format!("{}.json", it.id)), &item_json(m, it))?;
-        let key = texture_key(m, it);
-        let tex = rp.join("textures").join("items").join(format!("{key}.png"));
-        if !tex.exists() {
-            fs::create_dir_all(tex.parent().unwrap()).map_err(io("create textures"))?;
-            fs::write(&tex, crate::art::item_placeholder_png(&it.id)).map_err(io("write texture"))?;
-        }
-        texture_data.insert(key.clone(), json!({ "textures": format!("textures/items/{key}") }));
+        write_json(&bp.join(part_bp_file(Part::Item, &it.id)), &content::item_json(ns, it)?)?;
+        let key = format!("{ns}_{}", it.id);
+        write_png_if_missing(&rp.join(format!("textures/items/{key}.png")), || crate::art::item_placeholder_png(&it.id))?;
+        item_tex.insert(key.clone(), json!({ "textures": format!("textures/items/{key}") }));
     }
-    let item_tex = rp.join("textures").join("item_texture.json");
-    if !m.items.is_empty() || item_tex.exists() {
-        write_json(
-            &item_tex,
-            &json!({
-                "resource_pack_name": m.name,
-                "texture_name": "atlas.items",
-                "texture_data": texture_data
-            }),
-        )?;
-    }
+    merge_texture_list(
+        &rp.join("textures/item_texture.json"),
+        json!({ "resource_pack_name": m.name, "texture_name": "atlas.items" }),
+        item_tex,
+    )?;
 
     // Blocks
-    let ns = &m.namespace;
-    let mut terrain = serde_json::Map::new();
-    let mut sounds = serde_json::Map::new();
-    sounds.insert("format_version".into(), json!([1, 1, 0]));
+    let mut terrain = Map::new();
+    let mut sounds = Map::new();
     for b in &m.blocks {
-        write_json(&bp.join("blocks").join(format!("{}.json", b.id)), &content::block_json(ns, b))?;
-        let key = format!("{ns}_{}", b.id);
-        let tex = rp.join("textures/blocks").join(format!("{key}.png"));
-        if !tex.exists() {
-            fs::create_dir_all(tex.parent().unwrap()).map_err(io("create textures"))?;
-            fs::write(&tex, crate::art::block_placeholder(&b.id).png()).map_err(io("write texture"))?;
+        write_json(&bp.join(part_bp_file(Part::Block, &b.id)), &content::block_json(ns, b)?)?;
+        let loot = bp.join(format!("loot_tables/blocks/{}.json", b.id));
+        match content::block_loot_json(b) {
+            Some(v) => write_json(&loot, &v)?,
+            None => {
+                let _ = fs::remove_file(&loot);
+            }
         }
-        terrain.insert(key.clone(), json!({ "textures": format!("textures/blocks/{key}") }));
+        for (i, key) in b.texture_keys(ns).into_iter().enumerate() {
+            let seed = format!("{}{}", b.id, ["", "_top", "_bottom"][i]);
+            write_png_if_missing(&rp.join(format!("textures/blocks/{key}.png")), || crate::art::block_placeholder(&seed).png())?;
+            terrain.insert(key.clone(), json!({ "textures": format!("textures/blocks/{key}") }));
+        }
         sounds.insert(format!("{ns}:{}", b.id), json!({ "sound": b.sound }));
     }
-    let terrain_file = rp.join("textures/terrain_texture.json");
-    if !m.blocks.is_empty() || terrain_file.exists() {
-        write_json(
-            &terrain_file,
-            &json!({
-                "resource_pack_name": m.name,
-                "texture_name": "atlas.terrain",
-                "padding": 8,
-                "num_mip_levels": 4,
-                "texture_data": terrain
-            }),
-        )?;
-        write_json(&rp.join("blocks.json"), &Value::Object(sounds))?;
+    merge_texture_list(
+        &rp.join("textures/terrain_texture.json"),
+        json!({ "resource_pack_name": m.name, "texture_name": "atlas.terrain", "padding": 8, "num_mip_levels": 4 }),
+        terrain,
+    )?;
+    let blocks_json = rp.join("blocks.json");
+    if !sounds.is_empty() || blocks_json.exists() {
+        let mut v = read_json(&blocks_json).filter(|v| v.is_object()).unwrap_or_else(|| json!({ "format_version": [1, 1, 0] }));
+        for (k, s) in sounds {
+            v[k] = s;
+        }
+        write_json(&blocks_json, &v)?;
     }
 
     // Entities
     for e in &m.entities {
         let key = format!("{ns}_{}", e.id);
-        write_json(&bp.join("entities").join(format!("{}.json", e.id)), &content::entity_behavior_json(ns, e))?;
-        write_json(&rp.join("entity").join(format!("{}.entity.json", e.id)), &content::entity_client_json(ns, e))?;
-        write_json(&rp.join("models/entity").join(format!("{key}.geo.json")), &content::entity_geometry_json(ns, e))?;
-        let tex = rp.join("textures/entity").join(format!("{key}.png"));
-        if !tex.exists() {
-            fs::create_dir_all(tex.parent().unwrap()).map_err(io("create textures"))?;
-            fs::write(&tex, crate::art::entity_placeholder(&e.egg_base, &e.egg_spots).png()).map_err(io("write texture"))?;
+        write_json(&bp.join(part_bp_file(Part::Entity, &e.id)), &content::entity_behavior_json(ns, e)?)?;
+        write_json(&rp.join(format!("entity/{}.entity.json", e.id)), &content::entity_client_json(ns, e))?;
+        if e.model != "custom" {
+            write_json(&rp.join(format!("models/entity/{key}.geo.json")), &content::entity_geometry_json(ns, e))?;
+        }
+        write_png_if_missing(&rp.join(format!("textures/entity/{key}.png")), || {
+            crate::art::entity_placeholder(&e.egg_base, &e.egg_spots).png()
+        })?;
+        let loot = bp.join(format!("loot_tables/entities/{}.json", e.id));
+        if e.drops.iter().any(|d| !d.item.trim().is_empty()) {
+            write_json(&loot, &content::loot_table(&e.drops))?;
+        } else {
+            let _ = fs::remove_file(&loot);
+        }
+        let spawn = bp.join(format!("spawn_rules/{}.json", e.id));
+        if e.spawn.enabled {
+            write_json(&spawn, &content::spawn_rules_json(ns, e))?;
+        } else {
+            let _ = fs::remove_file(&spawn);
         }
     }
 
     // Recipes
     for r in &m.recipes {
-        write_json(&bp.join("recipes").join(format!("{}.json", r.id)), &content::recipe_json(ns, r)?)?;
+        write_json(&bp.join(part_bp_file(Part::Recipe, &r.id)), &content::recipe_json(ns, r)?)?;
     }
     Ok(())
 }
 
-fn add_dir_to_zip<W: Write + std::io::Seek>(
-    zip: &mut zip::ZipWriter<W>,
-    dir: &Path,
-    prefix: &str,
-) -> Result<()> {
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+fn add_dir_to_zip<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, dir: &Path, prefix: &str) -> Result<()> {
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut entries: Vec<_> = fs::read_dir(dir).map_err(io("read pack"))?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
@@ -742,19 +1062,43 @@ pub fn export_to(addon: &Addon, out: &Path) -> Result<()> {
     fs::rename(&tmp, out).map_err(io("save export"))
 }
 
+/// Every file in a pack folder, relative to it, sorted.
+pub fn list_files(dir: &Path) -> Vec<PathBuf> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else if let Ok(rel) = p.strip_prefix(base) {
+                out.push(rel.to_path_buf());
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::content::*;
     use std::io::Read;
 
-    fn ws() -> (tempfile::TempDir, Workspace) {
+    pub(crate) fn ws() -> (tempfile::TempDir, Workspace) {
         let t = tempfile::tempdir().unwrap();
         let w = Workspace::open(t.path()).unwrap();
         (t, w)
     }
 
-    fn new(name: &str) -> NewAddon {
+    pub(crate) fn new(name: &str) -> NewAddon {
         NewAddon { name: name.into(), author: "Ayub".into(), description: "test".into(), ..Default::default() }
+    }
+
+    pub(crate) fn item(name: &str) -> PartDef {
+        PartDef::Item(ItemDef { display_name: name.into(), ..Default::default() })
     }
 
     #[test]
@@ -768,27 +1112,57 @@ mod tests {
     }
 
     #[test]
+    fn json_with_comments() {
+        let v = parse_json_lenient("// hi\n{ \"a\": \"http://x\", /* b */ \"c\": 1 }").unwrap();
+        assert_eq!(v["a"], "http://x");
+        assert_eq!(v["c"], 1);
+    }
+
+    #[test]
     fn create_writes_valid_linked_manifests() {
         let (_t, mut w) = ws();
         let slug = w.create_addon(&new("Ruby Tools")).unwrap();
         let a = w.get(&slug).unwrap();
         assert_eq!(a.meta.namespace, "ayub");
-        let bp: Value = serde_json::from_str(&fs::read_to_string(a.bp_dir().join("manifest.json")).unwrap()).unwrap();
-        let rp: Value = serde_json::from_str(&fs::read_to_string(a.rp_dir().join("manifest.json")).unwrap()).unwrap();
+        let bp = read_json(&a.bp_dir().join("manifest.json")).unwrap();
+        let rp = read_json(&a.rp_dir().join("manifest.json")).unwrap();
         assert_eq!(bp["format_version"], 2);
+        assert_eq!(bp["header"]["name"], "Ruby Tools BP");
         assert_eq!(bp["modules"][0]["type"], "data");
         assert_eq!(rp["modules"][0]["type"], "resources");
         assert_eq!(bp["dependencies"][0]["uuid"], rp["header"]["uuid"]);
         assert_eq!(rp["dependencies"][0]["uuid"], bp["header"]["uuid"]);
-        let ids = [&a.meta.bp_uuid, &a.meta.bp_module_uuid, &a.meta.rp_uuid, &a.meta.rp_module_uuid];
+        let ids = [&a.meta.bp_uuid, &a.meta.bp_module_uuid, &a.meta.rp_uuid, &a.meta.rp_module_uuid, &a.meta.script_module_uuid];
         for (i, x) in ids.iter().enumerate() {
             assert!(uuid::Uuid::parse_str(x).is_ok());
             for y in &ids[i + 1..] {
                 assert_ne!(x, y);
             }
         }
-        assert!(a.bp_dir().join("pack_icon.png").exists());
+        assert!(a.pack_icon().exists());
         assert!(a.rp_dir().join("texts/en_US.lang").exists());
+    }
+
+    #[test]
+    fn scripts_toggle_updates_manifest() {
+        let (_t, mut w) = ws();
+        let slug = w.create_addon(&new("Scripted")).unwrap();
+        let mut m = w.get(&slug).unwrap().meta.clone();
+        m.scripts = true;
+        m.version = [1, 2, 0];
+        w.save_settings(&slug, &m).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        let bp = read_json(&a.bp_dir().join("manifest.json")).unwrap();
+        assert_eq!(bp["modules"][1]["type"], "script");
+        assert_eq!(bp["modules"][1]["entry"], "scripts/main.js");
+        assert_eq!(bp["dependencies"][1]["module_name"], "@minecraft/server");
+        assert_eq!(bp["header"]["version"], json!([1, 2, 0]));
+        assert!(a.bp_dir().join("scripts/main.js").exists());
+        m.scripts = false;
+        w.save_settings(&slug, &m).unwrap();
+        let bp = read_json(&a.bp_dir().join("manifest.json")).unwrap();
+        assert_eq!(bp["modules"].as_array().unwrap().len(), 1);
+        assert_eq!(bp["dependencies"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -802,81 +1176,117 @@ mod tests {
     }
 
     #[test]
-    fn items_and_tick() {
+    fn edit_and_rename_parts() {
         let (_t, mut w) = ws();
         let slug = w.create_addon(&new("Gems")).unwrap();
-        let item = ItemDef { id: "Ruby Gem".into(), display_name: "Ruby".into(), max_stack: 99, category: "items".into() };
-        w.add_item(&slug, item.clone()).unwrap();
-        assert!(w.add_item(&slug, item).is_err(), "duplicate id must fail");
+        let id = w.save_part(&slug, None, item("Ruby Gem")).unwrap();
+        assert_eq!(id, "ruby_gem");
+        assert!(w.save_part(&slug, None, item("Ruby Gem")).is_err(), "duplicate id must fail");
         let a = w.get(&slug).unwrap().clone();
-        assert_eq!(a.meta.items[0].id, "ruby_gem");
-        assert_eq!(a.meta.items[0].max_stack, 64);
-        let j: Value = serde_json::from_str(&fs::read_to_string(a.bp_dir().join("items/ruby_gem.json")).unwrap()).unwrap();
-        assert_eq!(j["minecraft:item"]["description"]["identifier"], "ayub:ruby_gem");
-        let tex: Value = serde_json::from_str(&fs::read_to_string(a.rp_dir().join("textures/item_texture.json")).unwrap()).unwrap();
-        assert_eq!(tex["texture_data"]["ayub_ruby_gem"]["textures"], "textures/items/ayub_ruby_gem");
-        assert!(a.rp_dir().join("textures/items/ayub_ruby_gem.png").exists());
+        let tex = a.rp_dir().join("textures/items/ayub_ruby_gem.png");
+        assert!(tex.exists());
+        fs::write(&tex, crate::art::item_placeholder_png("painted")).unwrap();
+        // edit: rename and add durability
+        let mut def = ItemDef { id: "ruby".into(), display_name: "Ruby".into(), durability: 100, ..Default::default() };
+        let new_id = w.save_part(&slug, Some("ruby_gem"), PartDef::Item(def.clone())).unwrap();
+        assert_eq!(new_id, "ruby");
+        assert!(!a.bp_dir().join("items/ruby_gem.json").exists());
+        let j = read_json(&a.bp_dir().join("items/ruby.json")).unwrap();
+        assert_eq!(j["minecraft:item"]["components"]["minecraft:durability"]["max_durability"], 100);
+        assert_eq!(fs::read(a.rp_dir().join("textures/items/ayub_ruby.png")).unwrap(), crate::art::item_placeholder_png("painted"), "texture moved");
         let lang = fs::read_to_string(a.rp_dir().join("texts/en_US.lang")).unwrap();
-        assert!(lang.contains("item.ayub:ruby_gem.name=Ruby"));
+        assert!(lang.contains("item.ayub:ruby.name=Ruby"));
+        assert!(!lang.contains("ruby_gem"), "{lang}");
+        def.extra = "{nope".into();
+        assert!(w.save_part(&slug, Some("ruby"), PartDef::Item(def)).is_err());
+        // a file the app didn't make blocks a new part with the same id
+        fs::write(a.bp_dir().join("items/custom.json"), "{}").unwrap();
+        assert!(w.save_part(&slug, None, item("Custom")).is_err());
+        w.detach_part(&slug, Part::Item, "ruby").unwrap();
+        assert!(a.bp_dir().join("items/ruby.json").exists(), "detached files stay");
+        assert!(w.get(&slug).unwrap().meta.items.is_empty());
+    }
 
+    #[test]
+    fn tick_functions() {
+        let (_t, mut w) = ws();
+        let slug = w.create_addon(&new("Ticks")).unwrap();
         w.add_tick_function(&slug, "main").unwrap();
         assert!(w.add_tick_function(&slug, "main").is_err());
-        assert_eq!(w.get(&slug).unwrap().tick_functions(), vec!["main"]);
-        assert!(a.bp_dir().join("functions/main.mcfunction").exists());
+        w.add_tick_function(&slug, "ruby/loop").unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        assert_eq!(a.tick_functions(), vec!["main", "ruby/loop"]);
+        assert!(a.bp_dir().join("functions/ruby/loop.mcfunction").exists());
+        assert!(w.add_tick_function(&slug, "../x").is_err());
         w.remove_tick_function(&slug, "main").unwrap();
-        assert!(w.get(&slug).unwrap().tick_functions().is_empty());
-
-        w.remove_part(&slug, Part::Item, "ruby_gem").unwrap();
-        assert!(!a.bp_dir().join("items/ruby_gem.json").exists());
+        assert_eq!(w.get(&slug).unwrap().tick_functions(), vec!["ruby/loop"]);
     }
 
     #[test]
-    fn export_has_both_packs() {
-        let (_t, mut w) = ws();
-        let slug = w.create_addon(&new("Export Me")).unwrap();
-        let out = w.export(&slug).unwrap();
-        assert_eq!(out.file_name().unwrap(), "Export Me.mcaddon");
-        let mut z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
-        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect();
-        assert!(names.contains(&"Export Me BP/manifest.json".to_string()), "{names:?}");
-        assert!(names.contains(&"Export Me RP/manifest.json".to_string()));
-        assert!(names.contains(&"Export Me RP/pack_icon.png".to_string()));
-        let mut s = String::new();
-        z.by_name("Export Me BP/manifest.json").unwrap().read_to_string(&mut s).unwrap();
-        let v: Value = serde_json::from_str(&s).unwrap();
-        assert_eq!(v["header"]["name"], "Export Me BP");
-        assert_eq!(w.exported_files().len(), 1);
-    }
-
-    #[test]
-    fn blocks_entities_recipes() {
-        use crate::content::*;
+    fn everything_exports() {
         let (_t, mut w) = ws();
         let slug = w.create_addon(&new("Ruby")).unwrap();
-        w.add_item(&slug, ItemDef { id: "".into(), display_name: "Ruby".into(), max_stack: 64, category: "items".into() }).unwrap();
-        w.add_block(&slug, BlockDef { id: "".into(), display_name: "Ruby Block".into(), destroy_time: 3.0, light: 0, category: "construction".into(), sound: "stone".into() }).unwrap();
-        assert!(w.add_block(&slug, BlockDef { id: "ruby".into(), display_name: "x".into(), destroy_time: 1.0, light: 0, category: "construction".into(), sound: "stone".into() }).is_err(), "block id clashes with item id");
-        w.add_entity(&slug, EntityDef { id: "".into(), display_name: "Ruby Golem".into(), health: 20, speed: 0.25, hostile: false, damage: 2, egg_base: "#aa2222".into(), egg_spots: "#ffcc00".into() }).unwrap();
-        let mut grid = vec![String::new(); 9];
-        for i in [0, 1, 2, 3, 4, 5, 6, 7, 8] { grid[i] = "ayub:ruby".into(); }
-        w.add_recipe(&slug, RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid, result: "ayub:ruby_block".into(), count: 1 }).unwrap();
-        assert!(w.add_recipe(&slug, RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid: vec![], result: "x".into(), count: 1 }).is_err());
+        w.save_part(&slug, None, item("Ruby")).unwrap();
+        let block = BlockDef { display_name: "Ruby Block".into(), top_bottom: true, drops: "item".into(), drop_item: "ayub:ruby".into(), drop_max: 3, ..Default::default() };
+        w.save_part(&slug, None, PartDef::Block(block)).unwrap();
+        assert!(w.save_part(&slug, None, PartDef::Block(BlockDef { id: "ruby".into(), display_name: "x".into(), ..Default::default() })).is_err(), "block id clashes with item id");
+        let mut golem = EntityDef { display_name: "Ruby Golem".into(), ..Default::default() };
+        golem.drops.push(DropDef { item: "ayub:ruby".into(), ..Default::default() });
+        golem.spawn.enabled = true;
+        w.save_part(&slug, None, PartDef::Entity(golem)).unwrap();
+        let mut grid = vec!["ayub:ruby".to_string(); 9];
+        grid[4] = "diamond".into();
+        let rid = w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid: grid.clone(), result: "ayub:ruby_block".into(), count: 1 })).unwrap();
+        let rid2 = w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid, result: "ayub:ruby_block".into(), count: 2 })).unwrap();
+        assert_ne!(rid, rid2);
         let a = w.get(&slug).unwrap().clone();
-        assert_eq!(a.meta.part_count(), 4);
-        for f in ["BP/blocks/ruby_block.json", "BP/entities/ruby_golem.json", "BP/recipes/ruby_block.json", "RP/entity/ruby_golem.entity.json",
-                  "RP/models/entity/ayub_ruby_golem.geo.json", "RP/textures/entity/ayub_ruby_golem.png", "RP/textures/blocks/ayub_ruby_block.png",
-                  "RP/textures/terrain_texture.json", "RP/blocks.json"] {
+        assert_eq!(a.meta.part_count(), 5);
+        for f in [
+            "BP/blocks/ruby_block.json", "BP/loot_tables/blocks/ruby_block.json", "BP/entities/ruby_golem.json",
+            "BP/loot_tables/entities/ruby_golem.json", "BP/spawn_rules/ruby_golem.json", "BP/recipes/ruby_block.json",
+            "RP/entity/ruby_golem.entity.json", "RP/models/entity/ayub_ruby_golem.geo.json", "RP/textures/entity/ayub_ruby_golem.png",
+            "RP/textures/blocks/ayub_ruby_block.png", "RP/textures/blocks/ayub_ruby_block_top.png", "RP/textures/terrain_texture.json", "RP/blocks.json",
+        ] {
             assert!(a.dir.join(f).exists(), "{f} missing");
         }
         let lang = fs::read_to_string(a.rp_dir().join("texts/en_US.lang")).unwrap();
         assert!(lang.contains("tile.ayub:ruby_block.name=Ruby Block"));
         assert!(lang.contains("entity.ayub:ruby_golem.name=Ruby Golem"));
         let out = w.export(&slug).unwrap();
-        let z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
-        assert!(z.file_names().any(|n| n.map(|n| n == "Ruby BP/entities/ruby_golem.json").unwrap_or(false)));
+        let mut z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+        let names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+        assert!(names.contains(&"Ruby BP/entities/ruby_golem.json".to_string()), "{names:?}");
+        assert!(names.contains(&"Ruby RP/manifest.json".to_string()));
+        let mut s = String::new();
+        z.by_name("Ruby BP/manifest.json").unwrap().read_to_string(&mut s).unwrap();
+        assert!(serde_json::from_str::<Value>(&s).is_ok());
         w.remove_part(&slug, Part::Entity, "ruby_golem").unwrap();
         assert!(!a.dir.join("BP/entities/ruby_golem.json").exists());
-        assert!(w.get(&slug).unwrap().meta.entities.is_empty());
+        assert!(!a.dir.join("BP/spawn_rules/ruby_golem.json").exists());
+        assert_eq!(w.exported_files().len(), 1);
+    }
+
+    #[test]
+    fn keeps_files_it_did_not_make() {
+        let (_t, mut w) = ws();
+        let slug = w.create_addon(&new("Mixed")).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        // pretend another tool added things
+        fs::write(a.rp_dir().join("texts/en_US.lang"), "pack.name=old\nitem.other:thing.name=Thing\n").unwrap();
+        write_json(&a.rp_dir().join("textures/item_texture.json"), &json!({"resource_pack_name":"x","texture_name":"atlas.items","texture_data":{"other_thing":{"textures":"textures/items/thing"}}})).unwrap();
+        let mut man = read_json(&a.bp_dir().join("manifest.json")).unwrap();
+        man["capabilities"] = json!(["script_eval"]);
+        write_json(&a.bp_dir().join("manifest.json"), &man).unwrap();
+        w.save_part(&slug, None, item("Ruby")).unwrap();
+        let lang = fs::read_to_string(a.rp_dir().join("texts/en_US.lang")).unwrap();
+        assert!(lang.contains("item.other:thing.name=Thing"));
+        assert!(lang.contains("pack.name=Mixed"));
+        assert!(!lang.contains("pack.name=old"));
+        let tex = read_json(&a.rp_dir().join("textures/item_texture.json")).unwrap();
+        assert!(tex["texture_data"]["other_thing"].is_object());
+        assert!(tex["texture_data"]["ayub_ruby"].is_object());
+        let man = read_json(&a.bp_dir().join("manifest.json")).unwrap();
+        assert_eq!(man["capabilities"][0], "script_eval");
     }
 
     #[test]
@@ -892,6 +1302,9 @@ mod tests {
         assert!(w2.folders.is_empty());
         w.bump_version(&slug).unwrap();
         assert_eq!(w.get(&slug).unwrap().version_string(), "1.0.1");
+        let png = crate::art::item_placeholder_png("icon");
+        w.set_pack_icon(&slug, &png).unwrap();
+        assert_eq!(image::open(w.get(&slug).unwrap().pack_icon()).unwrap().width(), 256);
         w.delete_addon(&slug).unwrap();
         assert!(w.addons.is_empty());
     }

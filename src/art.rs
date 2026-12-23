@@ -3,6 +3,7 @@
 
 pub type Rgba = [u8; 4];
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pixels {
     pub w: usize,
     pub h: usize,
@@ -23,6 +24,15 @@ impl Pixels {
     }
     pub fn flat(&self) -> Vec<u8> {
         self.data.iter().flatten().copied().collect()
+    }
+    pub fn from_png(bytes: &[u8]) -> Option<Self> {
+        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        if w == 0 || h == 0 || w > 1024 || h > 1024 {
+            return None;
+        }
+        let data = img.as_raw().chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        Some(Self { w, h, data })
     }
     pub fn png(&self) -> Vec<u8> {
         let img = image::RgbaImage::from_raw(self.w as u32, self.h as u32, self.flat()).unwrap();

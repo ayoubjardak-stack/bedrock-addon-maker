@@ -6,19 +6,26 @@ The main screen follows a phone add-on maker layout, made for a wide PC window: 
 
 ## What it does
 
-- **Create new addon** makes a behavior pack and a resource pack with valid, linked `manifest.json` files, pack icons and texts.
-- **Item**: custom items with a name, stack size and creative tab, plus a placeholder texture.
-- **Block**: custom blocks with break time, glow level, sound and a placeholder texture.
-- **Entity**: a four-legged mob with health, speed, optional attacks, a spawn egg, a model and a texture in the egg colours. It walks with the game's own walk animation.
-- **Recipe**: shaped crafting, any-order crafting, or furnace recipes.
-- **Tick Json**: functions that run every game tick (`BP/functions/tick.json`).
-- **Folders** to group add-ons, search, sort, grid or list view.
+- **Create new addon** makes a behavior pack and a resource pack with linked `manifest.json` files, pack icons and texts.
+- **Editors** for each part, with the settings on the left and a texture painter and live JSON preview on the right:
+  - **Items:** creative tab, stack size, held like a tool, enchanted shine, off hand, durability, attack damage, food, fuel.
+  - **Blocks:** break time, blast resistance, glow, light blocking, slipperiness, sound, solid / see-through / glass-like, separate top and bottom textures, catches fire, map colour, drops itself / an item / nothing (loot table).
+  - **Entities:** health, speed, hit box, size, knockback resistance, fire immunity, attacks with targets, spawn egg colours, drops (loot table), natural spawning with biomes, group size and weight (spawn rules), the built-in four-legged model or an imported Blockbench `.geo.json`, the game's walk and look animations.
+  - **Recipes:** shaped crafting, any-order crafting, furnace. Pick ids from your own items and blocks or common Minecraft ones.
+  - **Extra components:** any Bedrock component as JSON, for things the forms don't cover.
+- **Texture painter:** pencil, eraser, fill, colour picker, palette, mirror, grid, undo and redo (Ctrl+Z / Ctrl+Y), png import, 16 / 32 / 64 pixel sizes, a guide for the entity skin layout.
+- **Files view:** every file in both packs with a code editor that colours JSON, JavaScript and `.mcfunction`, JSON checking and tidying, new files from templates, the painter for any png.
+- **Scripts:** turn on the Script API in Pack settings; the app adds the script module and a starter `scripts/main.js`.
+- **Tick Json:** functions that run every game tick (`BP/functions/tick.json`).
+- **Import** an existing `.mcaddon`, `.mcpack`, `.zip` or pack folder (button, or drop it on the window). Files are kept as they are; the manifests' uuids, version and script settings are read.
+- **Test in game:** copies both packs into Minecraft's `development_behavior_packs` and `development_resource_packs`, replacing only the earlier copy of the same pack.
+- **Check:** finds broken JSON, missing textures, missing function or script files, and recipes or drops that use ids the add-on doesn't have.
 - **Export** zips both packs into a `.mcaddon`. Open it and Minecraft imports it.
-- **Manage** raises versions, renames, opens or deletes add-ons. **Addons** lists your exports.
+- **Manage** (versions, settings, test, check, export), **Addons** (your exports), **Showcase** (a shareable description you can copy or save as `showcase.md`), **Settings** (workspace folder, Minecraft folder, author name).
 
-Placeholder textures are made in code. Replace the png files in the resource pack with your own art; the app never overwrites a texture that already exists.
+Files the app makes from a form are made again each time you save that form. Shared files (manifests, lang file, texture lists, `blocks.json`) are merged: your own entries in them are kept. Press **Edit as files** in an editor to stop using the form for a part and edit its files by hand.
 
-Your work is saved in `Documents\Bedrock Addon Maker` (set `ADDON_MAKER_HOME` to use another folder).
+Your work is saved in `Documents\Bedrock Addon Maker` (change it in Settings, or set `ADDON_MAKER_HOME`).
 
 ## Run on Windows
 
@@ -46,12 +53,20 @@ cargo build --release --target x86_64-pc-windows-gnu
 cargo test
 ```
 
-The tests create add-ons in a temporary folder and check the manifests, items, blocks, entities, recipes, tick functions and the exported `.mcaddon`.
+The tests make add-ons in a temporary folder and check the manifests, every part's JSON, renaming parts, keeping files the app didn't make, scripts, loot tables, spawn rules, import of exported and hand-made packs, installing, the checker and the painter.
 
 ## Layout of the code
 
-- `src/project.rs`: add-ons on disk, generating files, export
-- `src/content.rs`: JSON for blocks, entities and recipes
+- `src/project.rs`: add-ons on disk, generating and merging files, export
+- `src/content.rs`: JSON for items, blocks, entities, loot tables, spawn rules and recipes
+- `src/import.rs`: opening .mcaddon / .mcpack / folders
+- `src/install.rs`: copying packs into Minecraft's development folders
+- `src/check.rs`: the problem checker
+- `src/editor.rs`: part editors and pack settings
+- `src/painter.rs`: the pixel painter
+- `src/files.rs`: the Files view
 - `src/art.rs`: pixel art made in code (grass block, icons, placeholders)
-- `src/widgets.rs`: colours, icons, buttons, background pattern
+- `src/widgets.rs`: colours, icons, buttons, code colouring, background pattern
 - `src/app.rs`: the window, tabs, details panel and dialogs
+
+Not an official Minecraft product. Not approved by or connected to Mojang or Microsoft.

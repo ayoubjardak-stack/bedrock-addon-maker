@@ -40,6 +40,18 @@ pub enum Icon {
     Pencil,
     Clock,
     Up,
+    Eraser,
+    Bucket,
+    Dropper,
+    Undo,
+    Redo,
+    Mirror,
+    Check,
+    Download,
+    Code,
+    Settings,
+    Import,
+    Save,
 }
 
 pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
@@ -137,6 +149,60 @@ pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
         }
         Icon::Up => {
             p.add(Shape::line(vec![at(0.2, 0.62), at(0.5, 0.3), at(0.8, 0.62)], Stroke::new(2.2, color)));
+        }
+        Icon::Eraser => {
+            p.add(Shape::closed_line(vec![at(0.15, 0.62), at(0.5, 0.2), at(0.85, 0.48), at(0.5, 0.9), at(0.35, 0.9)], s));
+            p.line_segment([at(0.32, 0.42), at(0.68, 0.72)], s);
+        }
+        Icon::Bucket => {
+            p.add(Shape::closed_line(vec![at(0.2, 0.45), at(0.48, 0.15), at(0.78, 0.45), at(0.48, 0.78)], s));
+            p.circle_filled(at(0.85, 0.75), w * 0.09, color);
+        }
+        Icon::Dropper => {
+            p.line_segment([at(0.18, 0.82), at(0.62, 0.38)], Stroke::new(2.4, color));
+            p.circle_filled(at(0.72, 0.28), w * 0.16, color);
+        }
+        Icon::Undo | Icon::Redo => {
+            let flip = |x: f32| if icon == Icon::Redo { 1.0 - x } else { x };
+            let pts: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.1 - i as f32 * 0.12);
+                    let q = vec2(a.cos() * 0.32, -a.sin() * 0.32);
+                    at(flip(0.55 + q.x), 0.58 + q.y)
+                })
+                .collect();
+            p.add(Shape::line(pts, s));
+            p.add(Shape::line(vec![at(flip(0.1), 0.38), at(flip(0.22), 0.62), at(flip(0.42), 0.5)], s));
+        }
+        Icon::Mirror => {
+            p.line_segment([at(0.5, 0.08), at(0.5, 0.92)], Stroke::new(1.2, color));
+            p.add(Shape::closed_line(vec![at(0.4, 0.25), at(0.4, 0.75), at(0.1, 0.75)], s));
+            p.add(Shape::closed_line(vec![at(0.6, 0.25), at(0.6, 0.75), at(0.9, 0.75)], s));
+        }
+        Icon::Check => {
+            p.add(Shape::line(vec![at(0.15, 0.52), at(0.4, 0.78), at(0.88, 0.24)], Stroke::new(2.4, color)));
+        }
+        Icon::Download | Icon::Import => {
+            p.line_segment([at(0.5, 0.12), at(0.5, 0.64)], s);
+            p.add(Shape::line(vec![at(0.28, 0.42), at(0.5, 0.64), at(0.72, 0.42)], s));
+            p.add(Shape::line(vec![at(0.12, 0.66), at(0.12, 0.88), at(0.88, 0.88), at(0.88, 0.66)], s));
+        }
+        Icon::Code => {
+            p.add(Shape::line(vec![at(0.32, 0.25), at(0.1, 0.5), at(0.32, 0.75)], s));
+            p.add(Shape::line(vec![at(0.68, 0.25), at(0.9, 0.5), at(0.68, 0.75)], s));
+            p.line_segment([at(0.57, 0.18), at(0.43, 0.82)], s);
+        }
+        Icon::Settings => {
+            for i in 0..6 {
+                let a = i as f32 * std::f32::consts::TAU / 6.0;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * w * 0.28, c + d * w * 0.44], Stroke::new(3.0, color));
+            }
+            p.circle_stroke(c, w * 0.27, Stroke::new(2.4, color));
+        }
+        Icon::Save => {
+            p.add(Shape::closed_line(vec![at(0.12, 0.12), at(0.72, 0.12), at(0.88, 0.28), at(0.88, 0.88), at(0.12, 0.88)], s));
+            p.rect_stroke(Rect::from_min_max(at(0.3, 0.55), at(0.7, 0.88)), 1.0, s, StrokeKind::Inside);
         }
     }
 }
@@ -353,4 +419,125 @@ pub fn fit_text(p: &Painter, pos: Pos2, anchor: Align2, text: &str, font: FontId
         }
         n -= 1;
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Json,
+    Js,
+    Function,
+    Plain,
+}
+
+impl Lang {
+    pub fn from_path(p: &std::path::Path) -> Lang {
+        match p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase().as_str() {
+            "json" | "material" => Lang::Json,
+            "js" | "ts" | "mjs" => Lang::Js,
+            "mcfunction" => Lang::Function,
+            _ => Lang::Plain,
+        }
+    }
+}
+
+const JS_WORDS: [&str; 24] = [
+    "import", "from", "export", "const", "let", "var", "function", "return", "if", "else", "for", "while", "of", "in", "new", "class",
+    "async", "await", "true", "false", "null", "undefined", "this", "break",
+];
+
+/// Colours JSON, JavaScript and .mcfunction text for the code editors.
+pub fn code_layout(text: &str, lang: Lang, wrap: f32) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let font = FontId::monospace(13.0);
+    let fmt = |c: Color32| TextFormat { font_id: font.clone(), color: c, ..Default::default() };
+    let plain = Color32::from_gray(225);
+    let key = Color32::from_rgb(255, 186, 74);
+    let string = Color32::from_rgb(140, 210, 120);
+    let number = Color32::from_rgb(120, 180, 255);
+    let comment = Color32::from_gray(120);
+    let word = Color32::from_rgb(220, 140, 255);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let push = |job: &mut LayoutJob, s: &[char], c: Color32| job.append(&s.iter().collect::<String>(), 0.0, fmt(c));
+    if lang == Lang::Plain {
+        job.append(text, 0.0, fmt(plain));
+        return job;
+    }
+    while i < chars.len() {
+        let c = chars[i];
+        let start = i;
+        if (lang == Lang::Function && c == '#' && (i == 0 || chars[i - 1] == '\n'))
+            || (lang != Lang::Function && c == '/' && chars.get(i + 1) == Some(&'/'))
+        {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            push(&mut job, &chars[start..i], comment);
+        } else if lang != Lang::Function && c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            push(&mut job, &chars[start..i], comment);
+        } else if c == '"' || (lang == Lang::Js && (c == '\'' || c == '`')) {
+            i += 1;
+            while i < chars.len() && chars[i] != c {
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(chars.len());
+            let mut j = i;
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+            let is_key = lang == Lang::Json && chars.get(j) == Some(&':');
+            push(&mut job, &chars[start..i], if is_key { key } else { string });
+        } else if c.is_ascii_digit() || (c == '-' && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '.') {
+                i += 1;
+            }
+            push(&mut job, &chars[start..i], number);
+        } else if c.is_alphabetic() || c == '_' || c == '@' {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '@') {
+                i += 1;
+            }
+            let w: String = chars[start..i].iter().collect();
+            let col = match lang {
+                Lang::Json if ["true", "false", "null"].contains(&w.as_str()) => number,
+                Lang::Js if JS_WORDS.contains(&w.as_str()) => word,
+                Lang::Function if start == 0 || chars[start - 1] == '\n' => word,
+                Lang::Function if w.starts_with('@') => key,
+                _ => plain,
+            };
+            push(&mut job, &chars[start..i], col);
+        } else {
+            i += 1;
+            push(&mut job, &chars[start..i], plain);
+        }
+    }
+    job
+}
+
+/// A multi-line code box with colours. Returns true when the text changed.
+pub fn code_editor(ui: &mut Ui, text: &mut String, lang: Lang, editable: bool, min_rows: usize) -> bool {
+    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+        let job = code_layout(buf.as_str(), lang, wrap);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let resp = ui.add(
+        egui::TextEdit::multiline(text)
+            .code_editor()
+            .interactive(editable)
+            .desired_rows(min_rows)
+            .desired_width(f32::INFINITY)
+            .lock_focus(true)
+            .layouter(&mut layouter),
+    );
+    resp.changed()
 }

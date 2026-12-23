@@ -1,0 +1,862 @@
+//! Full editors: one screen per item, block, entity or recipe, and the pack settings.
+//! Left: the settings form. Right: the texture painter and a live JSON preview.
+
+use crate::art;
+use crate::content::{self, DropDef, RecipeKind, BIOME_TAGS};
+use crate::painter::{quadruped_guides, PixelPainter};
+use crate::project::{identifier, Addon, AddonMeta, Part, PartDef};
+use crate::widgets::*;
+use egui::{vec2, Color32, FontId, Layout, RichText, ScrollArea, TextEdit, Ui};
+use serde_json::Value;
+
+const VANILLA: [&str; 24] = [
+    "diamond", "iron_ingot", "gold_ingot", "emerald", "netherite_ingot", "copper_ingot", "coal", "redstone", "lapis_lazuli", "stick",
+    "string", "leather", "feather", "bone", "rotten_flesh", "gunpowder", "apple", "wheat", "cobblestone", "oak_planks", "glass",
+    "iron_block", "blaze_rod", "ender_pearl",
+];
+
+pub enum EditorAction {
+    None,
+    Save,
+    Close,
+    Delete,
+    Detach,
+}
+
+pub struct PartEditor {
+    pub slug: String,
+    /// None while the part is new and not saved yet.
+    pub old_id: Option<String>,
+    pub draft: PartDef,
+    pub saved: PartDef,
+    pub id_edited: bool,
+    pub painters: Vec<(String, PixelPainter)>,
+    pub right_tab: usize,
+    pub json_file: usize,
+    pub geo_bones: Vec<String>,
+    pub geo_size: [u32; 2],
+    pub error: Option<String>,
+}
+
+fn placeholder(def: &PartDef, label: &str) -> art::Pixels {
+    match def {
+        PartDef::Item(x) => art::item_placeholder(if x.id.is_empty() { &x.display_name } else { &x.id }),
+        PartDef::Block(x) => art::block_placeholder(&format!("{}{}", x.id, label)),
+        PartDef::Entity(x) => art::entity_placeholder(&x.egg_base, &x.egg_spots),
+        PartDef::Recipe(_) => art::Pixels::new(16, 16),
+    }
+}
+
+impl PartEditor {
+    pub fn new(addon: &Addon, def: PartDef, is_new: bool) -> Self {
+        let mut e = Self {
+            slug: addon.slug.clone(),
+            old_id: (!is_new).then(|| def.id().to_string()),
+            saved: def.clone(),
+            draft: def,
+            id_edited: !is_new,
+            painters: vec![],
+            right_tab: 0,
+            json_file: 0,
+            geo_bones: vec![],
+            geo_size: [64, 64],
+            error: None,
+        };
+        if let PartDef::Entity(x) = &e.draft {
+            if x.model == "custom" {
+                if let Some((bones, size)) = find_geometry(addon, &x.geometry) {
+                    e.geo_bones = bones;
+                    e.geo_size = size;
+                }
+            }
+        }
+        e.sync_painters(addon);
+        e
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.old_id.is_none()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.draft != self.saved || self.painters.iter().any(|(_, p)| p.dirty)
+    }
+
+    /// Keeps one painter per texture the part needs (blocks can have 1 or 3).
+    pub fn sync_painters(&mut self, addon: &Addon) {
+        let wanted = addon.textures_of(&self.draft);
+        let saved_paths = addon.textures_of(&self.saved);
+        let mut next = vec![];
+        for (label, _) in &wanted {
+            if let Some(i) = self.painters.iter().position(|(l, _)| l == label) {
+                next.push(self.painters.remove(i));
+                continue;
+            }
+            // Load the saved file for this label if there is one.
+            let from_file = if self.is_new() {
+                None
+            } else {
+                saved_paths.iter().find(|(l, _)| l == label).and_then(|(_, p)| std::fs::read(p).ok()).and_then(|b| PixelPainter::from_png(&b))
+            };
+            let mut painter = from_file.unwrap_or_else(|| PixelPainter::new(placeholder(&self.draft, label)));
+            if let PartDef::Entity(_) = &self.draft {
+                let [w, h] = self.geo_size;
+                painter.resize(w as usize, h as usize);
+            }
+            next.push((label.clone(), painter));
+        }
+        self.painters = next;
+        if self.right_tab > self.painters.len() {
+            self.right_tab = 0;
+        }
+    }
+
+    /// The files this part becomes, as JSON, for the preview.
+    pub fn preview_files(&self, ns: &str) -> Vec<(String, Result<Value, String>)> {
+        let mut out = vec![];
+        let id = if self.draft.id().is_empty() { identifier(&self.draft.display_name()) } else { identifier(self.draft.id()) };
+        let mut def = self.draft.clone();
+        *def.id_mut() = id.clone();
+        let main = match &def {
+            PartDef::Item(_) => format!("BP/items/{id}.json"),
+            PartDef::Block(_) => format!("BP/blocks/{id}.json"),
+            PartDef::Entity(_) => format!("BP/entities/{id}.json"),
+            PartDef::Recipe(_) => format!("BP/recipes/{id}.json"),
+        };
+        out.push((main, def.json(ns)));
+        match &def {
+            PartDef::Block(b) => {
+                if let Some(l) = content::block_loot_json(b) {
+                    out.push((format!("BP/loot_tables/blocks/{id}.json"), Ok(l)));
+                }
+            }
+            PartDef::Entity(e) => {
+                out.push((format!("RP/entity/{id}.entity.json"), Ok(content::entity_client_json(ns, e))));
+                if e.drops.iter().any(|d| !d.item.trim().is_empty()) {
+                    out.push((format!("BP/loot_tables/entities/{id}.json"), Ok(content::loot_table(&e.drops))));
+                }
+                if e.spawn.enabled {
+                    out.push((format!("BP/spawn_rules/{id}.json"), Ok(content::spawn_rules_json(ns, e))));
+                }
+                if e.model != "custom" {
+                    out.push((format!("RP/models/entity/{ns}_{id}.geo.json"), Ok(content::entity_geometry_json(ns, e))));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, addon: &Addon) -> EditorAction {
+        let mut action = EditorAction::None;
+        let ns = addon.meta.namespace.clone();
+        let own = addon.meta.own_ids();
+        let full_w = ui.available_width();
+        let left_w = (full_w * 0.5).clamp(380.0, 620.0);
+        let height = ui.available_height() - 58.0;
+        let before = self.draft.clone();
+
+        ui.horizontal_top(|ui| {
+            // ---------------- form
+            ui.allocate_ui_with_layout(vec2(left_w, height), Layout::top_down(egui::Align::Min), |ui| {
+                ScrollArea::vertical().id_salt("form").auto_shrink([false, false]).max_height(height).show(ui, |ui| {
+                    ui.set_width(left_w - 14.0);
+                    self.form(ui, addon, &ns, &own);
+                    ui.add_space(20.0);
+                });
+            });
+            ui.add_space(14.0);
+            // ---------------- textures and JSON
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(egui::Align::Min), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for i in 0..self.painters.len() {
+                        let label = self.painters[i].0.clone();
+                        if tab(ui, &label, self.right_tab == i) {
+                            self.right_tab = i;
+                        }
+                    }
+                    if tab(ui, "JSON", self.right_tab == self.painters.len()) {
+                        self.right_tab = self.painters.len();
+                    }
+                });
+                ui.add_space(8.0);
+                if self.right_tab < self.painters.len() {
+                    let is_quad = matches!(&self.draft, PartDef::Entity(e) if e.model != "custom");
+                    let guides = if is_quad { quadruped_guides() } else { vec![] };
+                    ui.horizontal(|ui| {
+                        if button(ui, Look::Ghost, Some(Icon::Import), "Import png", 0.0, 32.0).clicked() {
+                            if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png"]).pick_file() {
+                                match std::fs::read(&path).ok().and_then(|b| art::Pixels::from_png(&b)) {
+                                    Some(px) => self.painters[self.right_tab].1.replace_with(px),
+                                    None => self.error = Some("That picture can't be read. Pick a .png file.".into()),
+                                }
+                            }
+                        }
+                        if button(ui, Look::Ghost, None, "Reset", 0.0, 32.0).on_hover_text("Go back to the generated texture").clicked() {
+                            let label = self.painters[self.right_tab].0.clone();
+                            let mut px = placeholder(&self.draft, &label);
+                            if let PartDef::Entity(_) = &self.draft {
+                                let [w, h] = self.geo_size;
+                                let mut p = PixelPainter::new(px);
+                                p.resize(w as usize, h as usize);
+                                px = p.px;
+                            }
+                            self.painters[self.right_tab].1.replace_with(px);
+                        }
+                        if matches!(self.draft, PartDef::Item(_) | PartDef::Block(_)) {
+                            let p = &mut self.painters[self.right_tab].1;
+                            let mut size = p.px.w;
+                            egui::ComboBox::from_id_salt("tex_size").selected_text(format!("{size}×{size}")).width(84.0).show_ui(ui, |ui| {
+                                for s in [16, 32, 64] {
+                                    ui.selectable_value(&mut size, s, format!("{s}×{s}"));
+                                }
+                            });
+                            if size != p.px.w {
+                                p.resize(size, size);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let tab_i = self.right_tab;
+                    self.painters[tab_i].1.ui(ui, &guides);
+                } else {
+                    let files = self.preview_files(&ns);
+                    if self.json_file >= files.len() {
+                        self.json_file = 0;
+                    }
+                    if files.len() > 1 {
+                        egui::ComboBox::from_id_salt("json_file").selected_text(&files[self.json_file].0).width(ui.available_width() - 10.0).show_ui(ui, |ui| {
+                            for (i, (name, _)) in files.iter().enumerate() {
+                                ui.selectable_value(&mut self.json_file, i, name);
+                            }
+                        });
+                    } else {
+                        ui.label(RichText::new(&files[0].0).font(FontId::monospace(12.5)).color(MUTED));
+                    }
+                    ui.add_space(6.0);
+                    match &files[self.json_file].1 {
+                        Ok(v) => {
+                            let mut text = serde_json::to_string_pretty(v).unwrap_or_default();
+                            ScrollArea::both().id_salt("json_prev").auto_shrink([false, false]).show(ui, |ui| {
+                                code_editor(ui, &mut text, Lang::Json, false, 20);
+                            });
+                        }
+                        Err(e) => {
+                            ui.label(RichText::new(e).color(DANGER));
+                        }
+                    }
+                }
+            });
+        });
+
+        if self.is_new() && before.id() != self.draft.id() && !self.painters.iter().any(|(_, p)| p.dirty) {
+            // Nothing painted yet: make the placeholder fit the new name.
+            self.painters.clear();
+            self.sync_painters(addon);
+        }
+        if self.draft != before {
+            // Block texture count or entity model changed: update painters.
+            let need = addon.textures_of(&self.draft).len();
+            if need != self.painters.len() || matches!((&before, &self.draft), (PartDef::Entity(a), PartDef::Entity(b)) if a.model != b.model) {
+                self.sync_painters(addon);
+            }
+        }
+
+        // ---------------- bottom bar
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let dirty = self.dirty();
+            let label = if self.is_new() { "Create" } else { "Save" };
+            if button(ui, Look::Filled, Some(Icon::Save), label, 120.0, 40.0).clicked() {
+                action = EditorAction::Save;
+            }
+            if !self.is_new() && dirty && button(ui, Look::Ghost, None, "Undo changes", 0.0, 40.0).clicked() {
+                let saved = self.saved.clone();
+                *self = PartEditor::new(addon, saved, false);
+            }
+            if button(ui, Look::Ghost, None, if self.is_new() { "Cancel" } else { "Close" }, 90.0, 40.0).clicked() {
+                action = EditorAction::Close;
+            }
+            if let Some(e) = &self.error {
+                ui.label(RichText::new(e).color(DANGER));
+            } else if dirty {
+                ui.label(RichText::new("Not saved yet").color(ORANGE));
+            } else {
+                ui.label(RichText::new("Saved").color(MUTED));
+            }
+            if !self.is_new() {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, Look::Danger, Some(Icon::Trash), "Delete", 0.0, 40.0).clicked() {
+                        action = EditorAction::Delete;
+                    }
+                    if button(ui, Look::Ghost, Some(Icon::Code), "Edit as files", 0.0, 40.0)
+                        .on_hover_text("Stop using this form. The files stay and you edit them by hand in the Files view.")
+                        .clicked()
+                    {
+                        action = EditorAction::Detach;
+                    }
+                });
+            }
+        });
+        let save_key = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S));
+        if save_key {
+            action = EditorAction::Save;
+        }
+        action
+    }
+
+    fn name_id(&mut self, ui: &mut Ui, ns: &str, hint: &str) {
+        let is_new = self.is_new();
+        let id_edited = self.id_edited;
+        let (name, id) = match &mut self.draft {
+            PartDef::Item(x) => (&mut x.display_name, &mut x.id),
+            PartDef::Block(x) => (&mut x.display_name, &mut x.id),
+            PartDef::Entity(x) => (&mut x.display_name, &mut x.id),
+            PartDef::Recipe(x) => (&mut x.result, &mut x.id),
+        };
+        let before = name.clone();
+        field_row(ui, "Name", |ui| {
+            let r = ui.add(TextEdit::singleline(name).hint_text(hint).desired_width(f32::INFINITY));
+            if is_new && ui.memory(|m| m.focused().is_none()) && name.is_empty() {
+                r.request_focus();
+            }
+        });
+        if is_new && !id_edited && before != *name {
+            *id = identifier(name);
+        }
+        let before_id = id.clone();
+        let shown = if id.trim().is_empty() { "your_id".to_string() } else { identifier(id) };
+        field_row(ui, "Id", |ui| {
+            ui.add(TextEdit::singleline(id).hint_text(identifier(hint)).desired_width(f32::INFINITY));
+        });
+        ui.label(RichText::new(format!("In game: {ns}:{shown}")).size(12.0).color(MUTED));
+        if before_id != *id {
+            self.id_edited = true;
+        }
+    }
+
+    fn form(&mut self, ui: &mut Ui, addon: &Addon, ns: &str, own: &[String]) {
+        let part = self.draft.part();
+        let hint = match part {
+            Part::Item => "Ruby Sword",
+            Part::Block => "Ruby Block",
+            Part::Entity => "Ruby Golem",
+            Part::Recipe => "",
+        };
+        if part != Part::Recipe {
+            section(ui, "Basics");
+            self.name_id(ui, ns, hint);
+        }
+        match &mut self.draft {
+            PartDef::Item(x) => {
+                field_row(ui, "Creative tab", |ui| category(ui, "icat", &mut x.category, &["items", "equipment", "construction", "nature"]));
+                field_row(ui, "Max stack", |ui| {
+                    ui.add_enabled(x.durability == 0, egui::DragValue::new(&mut x.max_stack).range(1..=64));
+                    if x.durability > 0 {
+                        ui.label(RichText::new("1, because it has durability").size(12.0).color(MUTED));
+                    }
+                });
+                ui.checkbox(&mut x.hand_equipped, "Held like a tool or sword");
+                ui.checkbox(&mut x.glint, "Enchanted shine");
+                ui.checkbox(&mut x.allow_off_hand, "Can be held in the off hand");
+                section(ui, "Tool and weapon");
+                field_row(ui, "Durability", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.durability).range(0..=10000));
+                    ui.label(RichText::new("0 = never breaks").size(12.0).color(MUTED));
+                });
+                field_row(ui, "Attack damage", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.damage).range(0..=200));
+                });
+                section(ui, "Food");
+                ui.checkbox(&mut x.food, "You can eat it");
+                if x.food {
+                    field_row(ui, "Hunger points", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.nutrition).range(0..=20));
+                    });
+                    field_row(ui, "Saturation", |ui| {
+                        ui.add(egui::Slider::new(&mut x.saturation, 0.0..=2.0).max_decimals(1));
+                    });
+                    ui.checkbox(&mut x.can_always_eat, "Can eat even when full");
+                }
+                section(ui, "Fuel");
+                field_row(ui, "Burn seconds", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.fuel).range(0.0..=1000.0).speed(0.5));
+                    ui.label(RichText::new("0 = not a fuel").size(12.0).color(MUTED));
+                });
+                extra(ui, &mut x.extra, &mut self.error);
+            }
+            PartDef::Block(x) => {
+                field_row(ui, "Creative tab", |ui| category(ui, "bcat", &mut x.category, &["construction", "nature", "equipment", "items"]));
+                section(ui, "Breaking");
+                field_row(ui, "Seconds to break", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.destroy_time).range(0.0..=50.0).speed(0.1).max_decimals(1));
+                });
+                field_row(ui, "Blast resistance", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.resistance).range(0.0..=1200.0).speed(0.5));
+                });
+                field_row(ui, "Drops", |ui| {
+                    ui.radio_value(&mut x.drops, "itself".to_string(), "Itself");
+                    ui.radio_value(&mut x.drops, "item".to_string(), "An item");
+                    ui.radio_value(&mut x.drops, "nothing".to_string(), "Nothing");
+                });
+                if x.drops == "item" {
+                    field_row(ui, "Item", |ui| item_field(ui, "bdrop", &mut x.drop_item, own));
+                    field_row(ui, "How many", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.drop_min).range(1..=64).prefix("from "));
+                        ui.add(egui::DragValue::new(&mut x.drop_max).range(1..=64).prefix("to "));
+                    });
+                }
+                section(ui, "Look and light");
+                field_row(ui, "Look", |ui| {
+                    let label = match x.render.as_str() {
+                        "alpha_test" => "See-through holes (leaves)",
+                        "blend" => "Glass-like",
+                        _ => "Solid",
+                    };
+                    egui::ComboBox::from_id_salt("render").selected_text(label).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut x.render, "opaque".into(), "Solid");
+                        ui.selectable_value(&mut x.render, "alpha_test".into(), "See-through holes (leaves)");
+                        ui.selectable_value(&mut x.render, "blend".into(), "Glass-like");
+                    });
+                });
+                ui.checkbox(&mut x.top_bottom, "Different top and bottom textures");
+                field_row(ui, "Glow", |ui| {
+                    ui.add(egui::Slider::new(&mut x.light, 0..=15));
+                });
+                field_row(ui, "Blocks light", |ui| {
+                    ui.add(egui::Slider::new(&mut x.light_dampening, 0..=15));
+                });
+                field_row(ui, "Slipperiness", |ui| {
+                    ui.add(egui::Slider::new(&mut x.friction, 0.0..=0.9).max_decimals(2));
+                    ui.label(RichText::new("0.4 is normal, lower is icier").size(12.0).color(MUTED));
+                });
+                field_row(ui, "Sound", |ui| category(ui, "sound", &mut x.sound, &["stone", "wood", "grass", "gravel", "sand", "glass", "metal", "cloth"]));
+                field_row(ui, "Map colour", |ui| {
+                    let mut on = !x.map_color.is_empty();
+                    if ui.checkbox(&mut on, "").changed() {
+                        x.map_color = if on { "#a03030".into() } else { String::new() };
+                    }
+                    if on {
+                        let mut c = art::parse_hex(&x.map_color);
+                        let mut rgb = [c[0], c[1], c[2]];
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            c = [rgb[0], rgb[1], rgb[2], 255];
+                            x.map_color = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+                        }
+                    }
+                });
+                ui.checkbox(&mut x.flammable, "Catches fire");
+                extra(ui, &mut x.extra, &mut self.error);
+            }
+            PartDef::Entity(x) => {
+                section(ui, "Body");
+                field_row(ui, "Health", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.health).range(1..=1000));
+                    ui.label(RichText::new("a player has 20").size(12.0).color(MUTED));
+                });
+                field_row(ui, "Speed", |ui| {
+                    ui.add(egui::Slider::new(&mut x.speed, 0.05..=0.6).max_decimals(2));
+                });
+                field_row(ui, "Hit box", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.width).range(0.1..=8.0).speed(0.05).prefix("width "));
+                    ui.add(egui::DragValue::new(&mut x.height).range(0.1..=8.0).speed(0.05).prefix("height "));
+                });
+                field_row(ui, "Size", |ui| {
+                    ui.add(egui::Slider::new(&mut x.scale, 0.2..=5.0).max_decimals(2));
+                });
+                field_row(ui, "Knockback resistance", |ui| {
+                    ui.add(egui::Slider::new(&mut x.knockback_resistance, 0.0..=1.0).max_decimals(2));
+                });
+                ui.checkbox(&mut x.fire_immune, "Doesn't burn");
+                section(ui, "Behaviour");
+                ui.checkbox(&mut x.hostile, "Attacks");
+                if x.hostile {
+                    field_row(ui, "Damage", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.damage).range(1..=100));
+                    });
+                    field_row(ui, "Targets", |ui| {
+                        for (fam, label) in [("player", "Players"), ("villager", "Villagers"), ("irongolem", "Iron golems"), ("animal", "Animals")] {
+                            let mut on = x.targets.iter().any(|t| t == fam);
+                            if ui.checkbox(&mut on, label).changed() {
+                                if on {
+                                    x.targets.push(fam.into());
+                                } else {
+                                    x.targets.retain(|t| t != fam);
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    ui.label(RichText::new("It wanders around and runs away when hit.").size(12.5).color(MUTED));
+                }
+                section(ui, "Spawn egg");
+                field_row(ui, "Colours", |ui| {
+                    for col in [&mut x.egg_base, &mut x.egg_spots] {
+                        let c = art::parse_hex(col);
+                        let mut rgb = [c[0], c[1], c[2]];
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            *col = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                        }
+                    }
+                });
+                section(ui, "Drops when killed");
+                let mut remove = None;
+                for (i, d) in x.drops.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        item_field(ui, &format!("edrop{i}"), &mut d.item, own);
+                        ui.add(egui::DragValue::new(&mut d.min).range(0..=64).prefix("from "));
+                        ui.add(egui::DragValue::new(&mut d.max).range(1..=64).prefix("to "));
+                        let mut pct = (d.chance * 100.0).round() as u32;
+                        if ui.add(egui::DragValue::new(&mut pct).range(1..=100).suffix("%")).changed() {
+                            d.chance = pct as f32 / 100.0;
+                        }
+                        if icon_button(ui, Icon::Trash, 26.0, false, false, "Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    x.drops.remove(i);
+                }
+                if button(ui, Look::Outline, Some(Icon::Plus), "Add drop", 0.0, 32.0).clicked() {
+                    x.drops.push(DropDef::default());
+                }
+                section(ui, "Natural spawning");
+                ui.checkbox(&mut x.spawn.enabled, "Spawns in the world by itself");
+                if x.spawn.enabled {
+                    field_row(ui, "Where", |ui| {
+                        ui.radio_value(&mut x.spawn.underground, false, "On the surface");
+                        ui.radio_value(&mut x.spawn.underground, true, "In caves");
+                    });
+                    ui.label(RichText::new("Biomes").color(MUTED));
+                    egui::Grid::new("biomes").num_columns(4).show(ui, |ui| {
+                        for (i, b) in BIOME_TAGS.iter().enumerate() {
+                            let mut on = x.spawn.biomes.iter().any(|t| t == b);
+                            if ui.checkbox(&mut on, b.replace('_', " ")).changed() {
+                                if on {
+                                    x.spawn.biomes.push(b.to_string());
+                                } else {
+                                    x.spawn.biomes.retain(|t| t != b);
+                                }
+                            }
+                            if i % 4 == 3 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    field_row(ui, "How common", |ui| {
+                        ui.add(egui::Slider::new(&mut x.spawn.weight, 1..=100));
+                    });
+                    field_row(ui, "Group size", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.spawn.herd_min).range(1..=10).prefix("from "));
+                        ui.add(egui::DragValue::new(&mut x.spawn.herd_max).range(1..=10).prefix("to "));
+                    });
+                }
+                section(ui, "Model");
+                let mut import = false;
+                field_row(ui, "Model", |ui| {
+                    ui.radio_value(&mut x.model, "quadruped".to_string(), "Built-in four legs");
+                    let custom = x.model == "custom";
+                    if ui.radio(custom, "Blockbench model").clicked() && !custom {
+                        if x.geometry.is_empty() {
+                            import = true;
+                        } else {
+                            x.model = "custom".into();
+                        }
+                    }
+                });
+                if x.model == "custom" {
+                    ui.label(RichText::new(format!("Uses {}", x.geometry)).font(FontId::monospace(12.5)).color(TEXT));
+                    if !self.geo_bones.is_empty() {
+                        ui.label(RichText::new(format!("Bones: {}", self.geo_bones.join(", "))).size(12.0).color(MUTED));
+                    }
+                }
+                if button(ui, Look::Outline, Some(Icon::Import), "Import Blockbench model (.geo.json)", 0.0, 34.0).clicked() {
+                    import = true;
+                }
+                ui.checkbox(&mut x.animate, "Walk and look around with the game's animations")
+                    .on_hover_text("Needs bones named leg0, leg1, leg2, leg3 and head, like the built-in model.");
+                if import {
+                    match import_geometry(addon) {
+                        Ok(Some((id, bones, size))) => {
+                            x.model = "custom".into();
+                            x.geometry = id;
+                            x.animate = bones.iter().any(|b| b == "leg0") && bones.iter().any(|b| b == "head");
+                            self.geo_bones = bones;
+                            self.geo_size = size;
+                            for (_, p) in &mut self.painters {
+                                p.resize(size[0] as usize, size[1] as usize);
+                            }
+                            self.error = None;
+                        }
+                        Ok(None) => {}
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                if x.model != "custom" && self.geo_size != [64, 64] {
+                    self.geo_size = [64, 64];
+                    for (_, p) in &mut self.painters {
+                        p.resize(64, 64);
+                    }
+                }
+                extra(ui, &mut x.extra, &mut self.error);
+            }
+            PartDef::Recipe(r) => {
+                section(ui, "Recipe");
+                field_row(ui, "Type", |ui| {
+                    egui::ComboBox::from_id_salt("rkind").selected_text(r.kind.label()).show_ui(ui, |ui| {
+                        for k in [RecipeKind::Shaped, RecipeKind::Shapeless, RecipeKind::Furnace] {
+                            ui.selectable_value(&mut r.kind, k, k.label());
+                        }
+                    });
+                });
+                let help = match r.kind {
+                    RecipeKind::Shaped => "Fill the crafting grid. Use ids like diamond, stick or your own ones.",
+                    RecipeKind::Shapeless => "Put the ingredients anywhere in the grid. Order doesn't matter.",
+                    RecipeKind::Furnace => "What you put in the furnace, and what comes out.",
+                };
+                ui.label(RichText::new(help).size(12.5).color(MUTED));
+                ui.add_space(6.0);
+                r.grid.resize(9, String::new());
+                if r.kind == RecipeKind::Furnace {
+                    field_row(ui, "Input", |ui| item_field(ui, "rin", &mut r.grid[0], own));
+                } else {
+                    egui::Grid::new("rgrid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                        for i in 0..9 {
+                            item_field(ui, &format!("rg{i}"), &mut r.grid[i], own);
+                            if i % 3 == 2 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                field_row(ui, "Makes", |ui| item_field(ui, "rres", &mut r.result, own));
+                if r.kind != RecipeKind::Furnace {
+                    field_row(ui, "Count", |ui| {
+                        ui.add(egui::DragValue::new(&mut r.count).range(1..=64));
+                    });
+                }
+                field_row(ui, "Id", |ui| {
+                    ui.add(TextEdit::singleline(&mut r.id).hint_text("made from the result").desired_width(f32::INFINITY));
+                });
+            }
+        }
+    }
+}
+
+fn find_geometry(addon: &Addon, id: &str) -> Option<(Vec<String>, [u32; 2])> {
+    let dir = addon.rp_dir().join("models");
+    for rel in crate::project::list_files(&dir) {
+        if let Ok(text) = std::fs::read_to_string(dir.join(rel)) {
+            if let Ok((gid, bones, size)) = content::read_geometry(&crate::project::strip_comments(&text)) {
+                if gid == id {
+                    return Some((bones, size));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Lets you pick a Blockbench .geo.json and copies it into the resource pack.
+fn import_geometry(addon: &Addon) -> Result<Option<(String, Vec<String>, [u32; 2])>, String> {
+    let Some(path) = rfd::FileDialog::new().add_filter("Bedrock model", &["json"]).pick_file() else { return Ok(None) };
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Can't read that file: {e}"))?;
+    let (id, bones, size) = content::read_geometry(&crate::project::strip_comments(&text))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "model.geo.json".into());
+    let dest = addon.rp_dir().join("models/entity").join(crate::project::file_safe(&name));
+    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&dest, text).map_err(|e| e.to_string())?;
+    Ok(Some((id, bones, size)))
+}
+
+fn tab(ui: &mut Ui, label: &str, active: bool) -> bool {
+    button(ui, if active { Look::Outline } else { Look::Ghost }, None, label, 0.0, 32.0).clicked()
+}
+
+pub fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(title.to_uppercase()).size(11.5).color(ORANGE).strong());
+    ui.add_space(2.0);
+}
+
+pub fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(150.0, 24.0), egui::Sense::hover());
+        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), MUTED);
+        add(ui);
+    });
+}
+
+fn category(ui: &mut Ui, id: &str, value: &mut String, options: &[&str]) {
+    egui::ComboBox::from_id_salt(id).selected_text(value.as_str()).show_ui(ui, |ui| {
+        for c in options {
+            ui.selectable_value(value, c.to_string(), *c);
+        }
+    });
+}
+
+/// A text box for an item id, with a menu of this add-on's ids and common ones.
+pub fn item_field(ui: &mut Ui, id: &str, value: &mut String, own: &[String]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.add(TextEdit::singleline(value).hint_text("item id").desired_width(132.0));
+        ui.menu_button("▾", |ui| {
+            ui.set_max_height(320.0);
+            ScrollArea::vertical().id_salt(id).show(ui, |ui| {
+                if !own.is_empty() {
+                    ui.label(RichText::new("This add-on").size(12.0).color(MUTED));
+                    for o in own {
+                        if ui.button(o).clicked() {
+                            *value = o.clone();
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                }
+                ui.label(RichText::new("Minecraft").size(12.0).color(MUTED));
+                for v in VANILLA {
+                    if ui.button(v).clicked() {
+                        *value = v.to_string();
+                        ui.close();
+                    }
+                }
+                if !value.is_empty() && ui.button(RichText::new("Clear").color(DANGER)).clicked() {
+                    value.clear();
+                    ui.close();
+                }
+            });
+        });
+    });
+}
+
+fn extra(ui: &mut Ui, text: &mut String, error: &mut Option<String>) {
+    section(ui, "Extra components (advanced)");
+    ui.label(
+        RichText::new("Any Bedrock components as JSON. They are added last, so they can also replace one the form made.")
+            .size(12.5)
+            .color(MUTED),
+    );
+    if code_editor(ui, text, Lang::Json, true, 4) {
+        *error = content::check_extra(text).err();
+    }
+    if text.trim().is_empty() {
+        ui.label(RichText::new("Example: { \"minecraft:cooldown\": { \"category\": \"ruby\", \"duration\": 1.5 } }").size(11.5).color(MUTED));
+    }
+}
+
+// ------------------------------------------------------------------ pack settings
+
+pub enum PackAction {
+    None,
+    Save,
+    Close,
+    ImportIcon,
+}
+
+pub struct PackEditor {
+    pub slug: String,
+    pub draft: AddonMeta,
+    pub saved: AddonMeta,
+}
+
+impl PackEditor {
+    pub fn new(addon: &Addon) -> Self {
+        Self { slug: addon.slug.clone(), draft: addon.meta.clone(), saved: addon.meta.clone() }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, icon: Option<egui::TextureId>) -> PackAction {
+        let mut action = PackAction::None;
+        let has_parts = self.draft.part_count() > 0;
+        let height = ui.available_height() - 58.0;
+        ScrollArea::vertical().id_salt("pack").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(680.0);
+            let d = &mut self.draft;
+            section(ui, "Pack");
+            field_row(ui, "Name", |ui| {
+                ui.add(TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
+            });
+            field_row(ui, "Description", |ui| {
+                ui.add(TextEdit::multiline(&mut d.description).desired_rows(2).desired_width(f32::INFINITY));
+            });
+            field_row(ui, "Author", |ui| {
+                ui.add(TextEdit::singleline(&mut d.author).desired_width(f32::INFINITY));
+            });
+            field_row(ui, "Namespace", |ui| {
+                ui.add_enabled(!has_parts, TextEdit::singleline(&mut d.namespace).desired_width(200.0));
+                if has_parts {
+                    ui.label(RichText::new("locked, your parts' ids use it").size(12.0).color(MUTED));
+                }
+            });
+            field_row(ui, "Version", |ui| version(ui, &mut d.version));
+            ui.label(RichText::new("Raise the version each time you share an update, so Minecraft replaces the old one.").size(12.0).color(MUTED));
+            field_row(ui, "Needs Minecraft", |ui| version(ui, &mut d.min_engine));
+            section(ui, "Pack icon");
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(96.0, 96.0), egui::Sense::hover());
+                crate::painter::checker(ui.painter(), r, 8.0);
+                if let Some(t) = icon {
+                    ui.painter().image(t, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Shown in Minecraft's pack list. Square pictures look best.").color(MUTED));
+                    if button(ui, Look::Outline, Some(Icon::Import), "Pick a picture", 0.0, 34.0).clicked() {
+                        action = PackAction::ImportIcon;
+                    }
+                });
+            });
+            section(ui, "Scripts");
+            ui.checkbox(&mut d.scripts, "Use JavaScript (Script API)");
+            ui.label(
+                RichText::new("Adds a script module to the behavior pack. You write the code in the Files view.")
+                    .size(12.5)
+                    .color(MUTED),
+            );
+            if d.scripts {
+                field_row(ui, "@minecraft/server", |ui| {
+                    ui.add(TextEdit::singleline(&mut d.script_version).desired_width(110.0));
+                    ui.menu_button("▾", |ui| {
+                        for v in ["2.0.0", "1.17.0", "1.16.0", "1.11.0"] {
+                            if ui.button(v).clicked() {
+                                d.script_version = v.into();
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                field_row(ui, "Entry file", |ui| {
+                    ui.add(TextEdit::singleline(&mut d.script_entry).desired_width(220.0));
+                });
+            }
+            section(ui, "Ids");
+            ui.label(RichText::new(format!("Behavior pack: {}", d.bp_uuid)).font(FontId::monospace(12.0)).color(MUTED));
+            ui.label(RichText::new(format!("Resource pack: {}", d.rp_uuid)).font(FontId::monospace(12.0)).color(MUTED));
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if button(ui, Look::Filled, Some(Icon::Save), "Save", 120.0, 40.0).clicked() {
+                action = PackAction::Save;
+            }
+            if button(ui, Look::Ghost, None, "Close", 90.0, 40.0).clicked() {
+                action = PackAction::Close;
+            }
+            if self.draft != self.saved {
+                ui.label(RichText::new("Not saved yet").color(ORANGE));
+            }
+        });
+        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S)) {
+            action = PackAction::Save;
+        }
+        action
+    }
+}
+
+fn version(ui: &mut Ui, v: &mut [u32; 3]) {
+    for (i, n) in v.iter_mut().enumerate() {
+        ui.add(egui::DragValue::new(n).range(0..=999));
+        if i < 2 {
+            ui.label(".");
+        }
+    }
+}
