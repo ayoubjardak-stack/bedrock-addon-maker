@@ -306,7 +306,7 @@ impl PartEditor {
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(DANGER));
             } else if dirty || self.is_new() {
-                ui.label(RichText::new("Not saved yet").color(ORANGE));
+                ui.label(RichText::new("Not saved yet").color(accent()));
             } else {
                 ui.label(RichText::new("Saved").color(MUTED));
             }
@@ -433,7 +433,7 @@ impl PartEditor {
             self.name_id(ui, ns, "Ruby Sword");
             card_row(ui, "Command", |ui| {
                 let cmd = format!("/give @s {full}");
-                ui.label(RichText::new(&cmd).font(FontId::monospace(13.5)).color(ORANGE));
+                ui.label(RichText::new(&cmd).font(FontId::monospace(13.5)).color(accent()));
                 if ui.small_button("Copy").on_hover_text("Copy the command, then paste it in Minecraft's chat").clicked() {
                     ui.ctx().copy_text(cmd);
                 }
@@ -967,7 +967,7 @@ fn tab(ui: &mut Ui, label: &str, active: bool) -> bool {
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(12.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 12.0, CARD_HEAD);
+    ui.painter().rect_filled(r, 12.0, card_head());
     ui.painter().text(r.left_center() + vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, title, FontId::monospace(15.0), TEXT);
     ui.add_space(6.0);
 }
@@ -1143,7 +1143,7 @@ impl PackEditor {
                 action = PackAction::Close;
             }
             if self.draft != self.saved {
-                ui.label(RichText::new("Not saved yet").color(ORANGE));
+                ui.label(RichText::new("Not saved yet").color(accent()));
             }
         });
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S)) {

@@ -1,6 +1,6 @@
-# Addon Maker for Minecraft Bedrock
+# Fire Maker
 
-A Windows desktop app for making Minecraft Bedrock add-ons, written in Rust with [egui](https://github.com/emilk/egui).
+Fire Maker (before 0.7.0: Addon Maker) is a Windows desktop app for making Minecraft Bedrock add-ons, written in Rust with [egui](https://github.com/emilk/egui).
 
 The main screen follows a phone add-on maker layout, made for a wide PC window: tabs in a sidebar, a search bar, quick buttons for Item, Block, Entity, Recipe and Folder, and a details panel for the add-on you pick.
 
@@ -27,7 +27,7 @@ The main screen follows a phone add-on maker layout, made for a wide PC window: 
 - **Test in game:** copies both packs into Minecraft's `development_behavior_packs` and `development_resource_packs`, replacing only the earlier copy of the same pack.
 - **Check:** finds broken JSON, missing textures, missing function or script files, and recipes or drops that use ids the add-on doesn't have.
 - **Export** zips both packs into a `.mcaddon`. Open it and Minecraft imports it.
-- **Manage** (versions, settings, test, check, export), **Addons** (your exports), **Showcase** (a shareable description you can copy or save as `showcase.md`), **Settings** (workspace folder, Minecraft folder, author name).
+- **Manage** (versions, settings, test, check, export), **Addons** (your exports), **Showcase** (a shareable description you can copy or save as `showcase.md`), **Settings** (workspace folder, Minecraft folder, author name, colour theme with blue as default, AI helper, MCP, updates).
 
 Files the app makes from a form are made again each time you save that form. Shared files (manifests, lang file, texture lists, `blocks.json`) are merged: your own entries in them are kept. Press **Edit as files** in an editor to stop using the form for a part and edit its files by hand.
 
@@ -35,25 +35,30 @@ Files the app makes from a form are made again each time you save that form. Sha
 
 ### Make with AI (in the app)
 
-Press **Make with AI** on the Creator screen and describe what you want, like "a fire sword that sets mobs on fire, made from blaze rods". Claude (model `claude-opus-5-6`) makes it with the same tools the MCP server has, and you see each step as it happens. It works in the add-on you have open, or makes a new one.
+Press **Make with AI** on the Creator screen and describe what you want, like "a fire sword that sets mobs on fire, made from blaze rods". The AI makes it with the same tools the MCP server has, and you see each step as it happens. It works in the add-on you have open, or makes a new one.
 
-It needs a Claude API key. Put it in **Settings > AI helper**. The key is kept as plain text in the app's `config.json`. Each request costs a little on your Claude account. If the key field is empty, the app uses `ANTHROPIC_API_KEY` or a login saved with the `ant` CLI:
+In **Settings > AI helper**, pick a provider, add its API key and choose a model, then press **Test**:
+
+- **Claude** (default, model `claude-opus-5-6`; Sonnet 5.6, Haiku 5.5 and Fable 5.2 can be picked) through Anthropic's official Rust SDK.
+- **OpenAI, Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI**, **Ollama** on your PC, or any other OpenAI-compatible address, through their chat API. **Load models** lists the provider's models. The model has to support tools (function calling).
+
+Keys are kept on your PC only, as plain text in the app's `config.json`, and each key is only sent to its own provider. Each request costs a little on that account. For Claude, if the key field is empty, the app uses `ANTHROPIC_API_KEY` or a login saved with the `ant` CLI:
 
 ```
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
-The requests turn on Claude's server-side fallback (`fallbacks: "default"`), so if Claude declines a request, another model can answer it.
+Claude requests (except Haiku) turn on Claude's server-side fallback (`fallbacks: "default"`), so if Claude declines a request, another model can answer it.
 
 ### MCP server (for Claude Desktop and other AI apps)
 
-`addon-maker --mcp` runs the app as an MCP server over stdin and stdout, on the same workspace folder. Add it to Claude Desktop's `claude_desktop_config.json` (Settings > AI apps in the app shows this with the right path):
+`fire-maker --mcp` runs the app as an MCP server over stdin and stdout, on the same workspace folder. Add it to Claude Desktop's `claude_desktop_config.json` (Settings > AI apps in the app shows this with the right path):
 
 ```json
 {
   "mcpServers": {
-    "addon-maker": {
-      "command": "C:\\path\\to\\addon-maker.exe",
+    "fire-maker": {
+      "command": "C:\\path\\to\\fire-maker.exe",
       "args": ["--mcp"]
     }
   }
@@ -68,9 +73,24 @@ Tools: `list_addons`, `list_templates`, `create_addon`, `get_part`, `add_item`, 
 
 Your work is saved in `Documents\Bedrock Addon Maker` (change it in Settings, or set `ADDON_MAKER_HOME`).
 
-## Run on Windows
+## Install on Windows
 
-Download `addon-maker.exe` and double-click it. Windows may warn that the app is from an unknown publisher, because it isn't signed: choose **More info**, then **Run anyway**.
+Download `FireMakerSetup-<version>.exe` from the newest release and run it. It installs for your Windows user only (no admin needed) into `%LOCALAPPDATA%\Programs\Fire Maker`, adds a Start menu shortcut and, if you leave it ticked, a desktop shortcut. Uninstall it from Windows' Installed apps. Your add-ons stay in `Documents\Bedrock Addon Maker`.
+
+Windows may warn that the installer is from an unknown publisher, because it isn't signed: choose **More info**, then **Run anyway**. `fire-maker.exe` on its own also runs without installing.
+
+## Updates
+
+When the app starts, it reads the newest release of this repo on GitHub. If that release has a higher version, a bar at the top offers **Update and restart**: the app downloads `fire-maker.exe` from the release, checks it (it must be a Windows program, and its SHA-256 must match the one GitHub reports), puts it in place of the running exe and restarts. Settings > Updates has **Check for updates**, a switch to stop checking at start, and an optional GitHub token, needed only while the repo is private.
+
+To publish a version:
+
+1. Raise `version` in `Cargo.toml` and run `installer/build.sh`. It makes `dist/fire-maker.exe` and `dist/FireMakerSetup-<version>.exe`.
+2. On github.com, make a release with the tag `v<version>` (like `v0.7.0`) and attach both files. The updater needs the file named exactly `fire-maker.exe`.
+
+## Build the installer
+
+`installer/build.sh` builds the Windows exe and the installer with [NSIS](https://nsis.sourceforge.io) (`sudo apt install nsis`, plus the mingw tools below). The installer script is `installer/fire-maker.nsi`, and the icon is `assets/icon.ico`.
 
 ## Build it yourself
 
@@ -112,6 +132,8 @@ The tests make add-ons in a temporary folder, run the MCP tools, drive Make with
 - `src/widgets.rs`: colours, icons, buttons, code colouring, background pattern
 - `src/app.rs`: the window, tabs, details panel and dialogs
 - `src/mcp.rs`: the MCP server and its tools
-- `src/ai.rs`: Make with AI, which calls Claude with the MCP tools
+- `src/ai.rs`: Make with AI, which calls Claude or another provider with the MCP tools
+- `src/update.rs`: the auto updater
+- `installer/`: the NSIS installer script and build script
 
 Not an official Minecraft product. Not approved by or connected to Mojang or Microsoft.

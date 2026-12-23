@@ -80,6 +80,38 @@ struct Config {
     /// The Claude API key for the AI helper. Kept in plain text in config.json.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     claude_key: String,
+    /// The AI helper's provider key (see ai::PROVIDERS); empty means Claude.
+    #[serde(default)]
+    ai_provider: String,
+    /// API keys by provider. Kept on this PC only, as plain text.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    ai_keys: std::collections::BTreeMap<String, String>,
+    /// The chosen model by provider.
+    #[serde(default)]
+    ai_models: std::collections::BTreeMap<String, String>,
+    /// Addresses for Ollama and other OpenAI-compatible providers.
+    #[serde(default)]
+    ai_urls: std::collections::BTreeMap<String, String>,
+    /// The colour theme's key; empty means the default (blue).
+    #[serde(default)]
+    theme: String,
+    /// Don't look for updates when the app starts.
+    #[serde(default)]
+    no_update_check: bool,
+    /// A GitHub token, so the updater can read releases of a private repo.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    github_token: String,
+}
+
+/// Where the updater is.
+enum Updater {
+    Idle,
+    /// Checking; true when asked for in Settings (then "up to date" is shown).
+    Checking(std::sync::mpsc::Receiver<Result<Option<crate::update::Release>, String>>, bool),
+    UpToDate,
+    Found(crate::update::Release),
+    Installing(std::sync::mpsc::Receiver<Result<(), String>>, String),
+    Failed(String),
 }
 
 /// The workspace folder, Minecraft folder and author the app uses, for the MCP server.
@@ -90,12 +122,42 @@ pub fn mcp_settings() -> (PathBuf, Option<PathBuf>, String) {
 }
 
 fn config_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Bedrock Addon Maker").join("config.json")
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Bedrock Addon Maker").join("config.json") // kept from the old name, so settings stay
 }
 
 impl Config {
     fn load() -> Self {
-        std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let mut c: Config = std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        // 0.6.0 kept one Claude key.
+        if !c.claude_key.is_empty() {
+            let k = std::mem::take(&mut c.claude_key);
+            c.ai_keys.entry("claude".into()).or_insert(k);
+        }
+        c
+    }
+
+    fn provider(&self) -> &'static crate::ai::Provider {
+        crate::ai::provider(&self.ai_provider)
+    }
+
+    /// What Make with AI runs with.
+    fn ai_setup(&self) -> crate::ai::Setup {
+        let p = self.provider().key;
+        crate::ai::Setup {
+            provider: p.to_string(),
+            model: self.ai_models.get(p).cloned().unwrap_or_else(|| if p == "claude" { crate::ai::MODEL.to_string() } else { String::new() }),
+            base_url: self.ai_urls.get(p).cloned().unwrap_or_default(),
+            key: self.ai_keys.get(p).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// True when Make with AI has what it needs to start.
+    fn ai_ready(&self) -> bool {
+        let s = self.ai_setup();
+        let p = self.provider();
+        let key_ok = !p.needs_key || !s.key.trim().is_empty() || (p.key == "claude" && std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()));
+        let url_ok = !p.base_url.is_empty() || p.key == "claude" || !s.base_url.trim().is_empty();
+        key_ok && url_ok && !s.model.trim().is_empty()
     }
     fn save(&self) {
         let p = config_path();
@@ -182,6 +244,8 @@ struct Toast {
 }
 
 struct Tex {
+    /// The app icon (Ayub's flame).
+    logo: TextureHandle,
     block: TextureHandle,
     pickaxe: TextureHandle,
     chest: TextureHandle,
@@ -212,6 +276,15 @@ pub struct AddonMakerApp {
     showcase_text: String,
     issue_counts: HashMap<String, (usize, f64)>,
     ai: Option<AiRun>,
+    /// AI settings screen: loaded model lists, a running list or test, and its answer.
+    ai_lists: HashMap<String, Vec<String>>,
+    ai_list_rx: Option<(String, std::sync::mpsc::Receiver<Result<Vec<String>, String>>)>,
+    ai_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    ai_answer: Option<Result<String, String>>,
+    show_key: bool,
+    updater: Updater,
+    /// The update banner was closed with Later.
+    update_later: bool,
     /// When the add-ons were last looked at on disk, and what they looked like, so changes
     /// from the MCP server or the AI helper show up by themselves.
     disk_check: (f64, u64),
@@ -240,17 +313,17 @@ pub fn style(ctx: &egui::Context) {
     v.window_fill = SURFACE;
     v.extreme_bg_color = SURFACE2;
     v.faint_bg_color = SURFACE;
-    v.selection.bg_fill = orange_a(90);
-    v.selection.stroke = Stroke::new(1.0, ORANGE);
-    v.hyperlink_color = ORANGE;
-    v.text_cursor.stroke = Stroke::new(2.0, ORANGE);
+    v.selection.bg_fill = accent_a(90);
+    v.selection.stroke = Stroke::new(1.0, accent());
+    v.hyperlink_color = accent();
+    v.text_cursor.stroke = Stroke::new(2.0, accent());
     v.window_stroke = Stroke::new(1.0, BORDER);
     v.widgets.inactive.bg_fill = SURFACE2;
     v.widgets.inactive.weak_bg_fill = SURFACE2;
     v.widgets.hovered.weak_bg_fill = Color32::from_gray(58);
     v.widgets.active.weak_bg_fill = Color32::from_gray(70);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, orange_a(160));
-    v.widgets.active.bg_stroke = Stroke::new(1.0, ORANGE);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, accent_a(160));
+    v.widgets.active.bg_stroke = Stroke::new(1.0, accent());
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
         w.corner_radius = egui::CornerRadius::same(8);
     }
@@ -269,13 +342,19 @@ impl AddonMakerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         style(ctx);
+        let logo = art::Pixels::from_png(include_bytes!("../assets/icon.png")).unwrap_or_else(|| art::iso_block(48));
         let tex = Tex {
+            logo: load(ctx, "logo", &logo),
             block: load(ctx, "block", &block_atlas()),
             pickaxe: load(ctx, "pickaxe", &crate::templates::light(art::pickaxe_icon())),
             chest: load(ctx, "chest", &crate::templates::light(art::chest_icon())),
             showcase: load(ctx, "showcase", &crate::templates::light(art::showcase_icon())),
         };
         let mut config = Config::load();
+        set_theme(&config.theme);
+        style(ctx);
+        let no_check = config.no_update_check;
+        let token = config.github_token.clone();
         let root = std::env::var_os("ADDON_MAKER_HOME")
             .map(PathBuf::from)
             .or_else(|| config.workspace.clone())
@@ -316,8 +395,255 @@ impl AddonMakerApp {
             showcase_text: String::new(),
             issue_counts: HashMap::new(),
             ai: None,
+            ai_lists: HashMap::new(),
+            ai_list_rx: None,
+            ai_test_rx: None,
+            ai_answer: None,
+            show_key: false,
+            updater: if no_check { Updater::Idle } else { Updater::Checking(crate::update::start_check(token), false) },
+            update_later: false,
             disk_check: (0.0, 0),
         }
+    }
+
+    /// Takes in what the updater found, and shows the update banner.
+    fn updates(&mut self, ctx: &egui::Context) {
+        let mut toast = None;
+        match &self.updater {
+            Updater::Checking(rx, asked) => match rx.try_recv() {
+                Ok(Ok(Some(rel))) => self.updater = Updater::Found(rel),
+                Ok(Ok(None)) => {
+                    if *asked {
+                        toast = Some((format!("Fire Maker {} is the newest version", env!("CARGO_PKG_VERSION")), false));
+                    }
+                    self.updater = Updater::UpToDate;
+                }
+                Ok(Err(e)) => {
+                    if *asked {
+                        toast = Some((e.clone(), true));
+                    }
+                    self.updater = Updater::Failed(e);
+                }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(300)),
+            },
+            Updater::Installing(rx, _) => match rx.try_recv() {
+                Ok(Ok(())) => crate::update::restart(),
+                Ok(Err(e)) => {
+                    toast = Some((e.clone(), true));
+                    self.updater = Updater::Failed(e);
+                }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(300)),
+            },
+            _ => {}
+        }
+        if let Some((t, err)) = toast {
+            self.toast(ctx, t, err);
+        }
+        let show = match &self.updater {
+            Updater::Found(r) if !self.update_later => Some((format!("Fire Maker {} is out.", r.version.trim_start_matches('v')), false, r.notes.clone())),
+            Updater::Installing(_, v) => Some((format!("Downloading Fire Maker {}...", v.trim_start_matches('v')), true, String::new())),
+            _ => None,
+        };
+        let Some((text, busy, notes)) = show else { return };
+        let mut go = false;
+        egui::Area::new(Id::unique("update_banner")).anchor(Align2::CENTER_TOP, vec2(0.0, 14.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, accent())).corner_radius(12).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    paint_icon(ui.painter(), Icon::Download, r, accent());
+                    let l = ui.label(RichText::new(&text).color(TEXT));
+                    if !notes.is_empty() {
+                        l.on_hover_text(&notes);
+                    }
+                    if busy {
+                        ui.add(egui::Spinner::new().color(accent()));
+                    } else {
+                        if button(ui, Look::Filled, None, "Update and restart", 0.0, 32.0).clicked() {
+                            go = true;
+                        }
+                        if button(ui, Look::Ghost, None, "Later", 0.0, 32.0).clicked() {
+                            self.update_later = true;
+                        }
+                    }
+                });
+            });
+        });
+        if go {
+            self.install_update(ctx);
+        }
+    }
+
+    /// The AI helper card in Settings: provider, key, model, address and a test.
+    fn ai_settings(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Answers from the model list and the test.
+        if let Some((p, rx)) = &self.ai_list_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    match r {
+                        Ok(list) => {
+                            self.ai_lists.insert(p.clone(), list);
+                            self.ai_answer = None;
+                        }
+                        Err(e) => self.ai_answer = Some(Err(e)),
+                    }
+                    self.ai_list_rx = None;
+                }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            }
+        }
+        if let Some(rx) = &self.ai_test_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.ai_answer = Some(r);
+                    self.ai_test_rx = None;
+                }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            }
+        }
+        let busy = self.ai_list_rx.is_some() || self.ai_test_rx.is_some();
+        let mut changed = false;
+        Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(14).inner_margin(Margin::same(18)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Make with AI can use Claude or another AI provider. Pick one, add your key and choose a model.").color(MUTED));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Provider").color(TEXT).strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                let now = self.config.provider().key;
+                for p in crate::ai::PROVIDERS.iter() {
+                    let picked = p.key == now;
+                    let w = ui.fonts_mut(|f| f.layout_no_wrap(p.name.to_string(), FontId::proportional(14.0), TEXT).size().x) + 28.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w.max(90.0), 38.0), Sense::click());
+                    let pt = ui.painter();
+                    pt.rect_filled(r, 10.0, if picked { accent_a(46) } else { SURFACE2 });
+                    if picked || resp.hovered() {
+                        pt.rect_stroke(r, 10.0, Stroke::new(if picked { 2.0 } else { 1.0 }, accent()), StrokeKind::Inside);
+                    }
+                    pt.text(r.center(), Align2::CENTER_CENTER, p.name, FontId::proportional(14.0), if picked { TEXT } else { Color32::from_gray(205) });
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !picked {
+                        self.config.ai_provider = p.key.to_string();
+                        self.ai_answer = None;
+                        changed = true;
+                    }
+                }
+            });
+            let p = self.config.provider();
+            let pk = p.key.to_string();
+            ui.add_space(12.0);
+
+            // Key
+            if p.needs_key || pk == "custom" {
+                ui.label(RichText::new(format!("{} API key", p.name)).color(TEXT).strong());
+                ui.horizontal(|ui| {
+                    let key = self.config.ai_keys.entry(pk.clone()).or_default();
+                    let hint = if pk == "claude" { "sk-ant-..." } else { "Paste your key" };
+                    if ui.add(TextEdit::singleline(key).password(!self.show_key).hint_text(hint).desired_width(380.0).margin(vec2(10.0, 7.0))).changed() {
+                        changed = true;
+                    }
+                    if button(ui, Look::Ghost, None, if self.show_key { "Hide" } else { "Show" }, 0.0, 32.0).clicked() {
+                        self.show_key = !self.show_key;
+                    }
+                    if !key.is_empty() && button(ui, Look::Ghost, Some(Icon::Trash), "Remove", 0.0, 32.0).clicked() {
+                        key.clear();
+                        changed = true;
+                    }
+                });
+                let empty = self.config.ai_keys.get(&pk).is_none_or(|k| k.trim().is_empty());
+                let note = if pk == "claude" && empty && std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
+                    "Using the ANTHROPIC_API_KEY set on this PC.".to_string()
+                } else if !p.key_page.is_empty() {
+                    format!("Get a key at {}.", p.key_page)
+                } else {
+                    "Some providers need no key.".to_string()
+                };
+                ui.label(RichText::new(note).size(12.5).color(MUTED));
+                ui.add_space(10.0);
+            } else {
+                ui.label(RichText::new("No key needed. Ollama has to be running on this PC, with a model that can use tools.").size(12.5).color(MUTED));
+                ui.add_space(10.0);
+            }
+
+            // Address
+            if pk == "ollama" || pk == "custom" {
+                ui.label(RichText::new("Address (base URL)").color(TEXT).strong());
+                let url = self.config.ai_urls.entry(pk.clone()).or_default();
+                let hint = if p.base_url.is_empty() { "https://example.com/v1" } else { p.base_url };
+                if ui.add(TextEdit::singleline(url).hint_text(hint).desired_width(380.0).margin(vec2(10.0, 7.0))).changed() {
+                    changed = true;
+                }
+                ui.label(RichText::new("The address of an OpenAI-compatible API, ending in /v1 for most.").size(12.5).color(MUTED));
+                ui.add_space(10.0);
+            }
+
+            // Model
+            ui.label(RichText::new("Model").color(TEXT).strong());
+            let list: Vec<(String, String)> = if pk == "claude" {
+                crate::ai::CLAUDE_MODELS.iter().map(|(id, name)| (id.to_string(), name.to_string())).collect()
+            } else {
+                self.ai_lists.get(&pk).map(|l| l.iter().map(|m| (m.clone(), m.clone())).collect()).unwrap_or_default()
+            };
+            ui.horizontal(|ui| {
+                let model = self.config.ai_models.entry(pk.clone()).or_insert_with(|| if pk == "claude" { crate::ai::MODEL.to_string() } else { String::new() });
+                if !list.is_empty() {
+                    let shown = list.iter().find(|(id, _)| id == model).map(|(_, n)| n.clone()).unwrap_or_else(|| if model.is_empty() { "Pick a model".into() } else { model.clone() });
+                    egui::ComboBox::from_id_salt("ai_model").selected_text(shown).width(300.0).height(320.0).show_ui(ui, |ui| {
+                        for (id, name) in &list {
+                            if ui.selectable_label(model == id, name).clicked() {
+                                *model = id.clone();
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+                if ui.add(TextEdit::singleline(model).hint_text("or type the model's name").desired_width(220.0).margin(vec2(10.0, 7.0))).changed() {
+                    changed = true;
+                }
+                if pk != "claude" && ui.add_enabled_ui(!busy, |ui| button(ui, Look::Outline, Some(Icon::List), "Load models", 0.0, 32.0)).inner.clicked() {
+                    self.ai_answer = None;
+                    self.ai_list_rx = Some((pk.clone(), crate::ai::start_list(self.config.ai_setup())));
+                }
+            });
+            ui.label(RichText::new("The model has to support tools (function calling).").size(12.5).color(MUTED));
+            ui.add_space(12.0);
+
+            ui.horizontal(|ui| {
+                if ui.add_enabled_ui(!busy && self.config.ai_ready(), |ui| button(ui, Look::Filled, Some(Icon::Check), "Test", 96.0, 34.0)).inner.clicked() {
+                    self.ai_answer = None;
+                    self.ai_test_rx = Some(crate::ai::start_test(self.config.ai_setup()));
+                }
+                if busy {
+                    ui.add(egui::Spinner::new().color(accent()));
+                }
+                match &self.ai_answer {
+                    Some(Ok(t)) => {
+                        ui.label(RichText::new(t).color(Color32::from_rgb(110, 210, 120)));
+                    }
+                    Some(Err(e)) => {
+                        ui.add(egui::Label::new(RichText::new(e).color(DANGER)).wrap());
+                    }
+                    None => {}
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new("Keys stay on this PC, saved as plain text in the app's settings file. A key is only sent to its own provider. Each request costs a little on that account.").size(12.5).color(MUTED));
+        });
+        if changed {
+            self.config.save();
+        }
+    }
+
+    fn install_update(&mut self, ctx: &egui::Context) {
+        let Updater::Found(rel) = &self.updater else { return };
+        if !matches!(self.view, View::Home) {
+            self.toast(ctx, "Save and close what you're editing first, then update.", true);
+            return;
+        }
+        if self.ai.as_ref().is_some_and(|r| r.end.is_none()) {
+            self.toast(ctx, "Wait for the AI helper to finish, then update.", true);
+            return;
+        }
+        let v = rel.version.clone();
+        self.updater = Updater::Installing(crate::update::start_install(rel.clone(), self.config.github_token.clone()), v);
     }
 
     /// A number that changes when any add-on's addon.json changes on disk.
@@ -363,7 +689,7 @@ impl AddonMakerApp {
         let Some(ws) = &self.ws else { return };
         let addon = self.current_slug().and_then(|s| ws.get(&s).map(|a| a.slug.clone()));
         let rx = crate::ai::start(
-            self.config.claude_key.clone(),
+            self.config.ai_setup(),
             prompt,
             addon,
             ws.root.clone(),
@@ -913,11 +1239,11 @@ impl AddonMakerApp {
                 );
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                    paint_block(ui.painter(), self.tex.block.id(), r.center() + vec2(0.0, 2.0), 30.0);
+                    ui.painter().image(self.tex.logo.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     if wide {
                         ui.vertical(|ui| {
                             ui.add_space(2.0);
-                            ui.label(RichText::new("Addon Maker").font(FontId::monospace(16.0)).color(TEXT).strong());
+                            ui.label(RichText::new("Fire Maker").font(FontId::monospace(16.0)).color(TEXT).strong());
                             ui.label(RichText::new("for Minecraft Bedrock").size(11.5).color(MUTED));
                         });
                     }
@@ -1675,7 +2001,7 @@ impl AddonMakerApp {
             ui.label(RichText::new("Test in game copies packs into this com.mojang folder.").color(MUTED));
             match crate::install::find_com_mojang(self.config.minecraft.as_deref()) {
                 Some(p) => ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(13.0)).color(TEXT)),
-                None => ui.label(RichText::new("Not found on this PC yet. Open Minecraft Bedrock once, or pick the folder.").color(ORANGE)),
+                None => ui.label(RichText::new("Not found on this PC yet. Open Minecraft Bedrock once, or pick the folder.").color(accent())),
             };
             ui.horizontal(|ui| {
                 if button(ui, Look::Outline, Some(Icon::Folder), "Pick com.mojang folder", 0.0, 34.0).clicked() {
@@ -1697,37 +2023,86 @@ impl AddonMakerApp {
                 }
             });
             ui.label(RichText::new("Used for new add-ons and their namespace.").size(12.5).color(MUTED));
-            section(ui, "AI helper");
-            ui.label(RichText::new("Make with AI uses Claude. It needs a Claude API key from platform.claude.com, and each request costs a little on that account.").color(MUTED));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Claude API key").color(MUTED));
-                let r = ui.add(TextEdit::singleline(&mut self.config.claude_key).password(true).hint_text("sk-ant-...").desired_width(320.0));
-                if r.lost_focus() || r.changed() {
-                    self.config.save();
-                }
-                if !self.config.claude_key.is_empty() && button(ui, Look::Ghost, None, "Remove", 0.0, 30.0).clicked() {
-                    self.config.claude_key.clear();
-                    self.config.save();
+            section(ui, "Theme");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let now = theme().key;
+                for t in THEMES.iter() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(92.0, 64.0), Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(r, 12.0, SURFACE2);
+                    p.circle_filled(pos2(r.center().x, r.top() + 24.0), 13.0, t.color());
+                    p.text(pos2(r.center().x, r.bottom() - 13.0), Align2::CENTER_CENTER, t.name, FontId::proportional(13.5), TEXT);
+                    let picked = t.key == now;
+                    if picked || resp.hovered() {
+                        p.rect_stroke(r, 12.0, Stroke::new(if picked { 2.0 } else { 1.0 }, t.color()), StrokeKind::Inside);
+                    }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !picked {
+                        set_theme(t.key);
+                        self.config.theme = t.key.to_string();
+                        self.config.save();
+                        style(ctx);
+                    }
                 }
             });
-            let env = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty());
-            let note = if env && self.config.claude_key.is_empty() {
-                "Using the ANTHROPIC_API_KEY set on this PC.".to_string()
-            } else {
-                format!("The key is kept as plain text in this app's settings file on this PC. Model: {}.", crate::ai::MODEL)
-            };
-            ui.label(RichText::new(note).size(12.5).color(MUTED));
+            section(ui, "AI helper");
+            self.ai_settings(ui, ctx);
             section(ui, "AI apps (MCP)");
             ui.label(RichText::new("Other AI apps, like Claude Desktop, can use this app as an MCP server. Add this to their MCP settings:").color(MUTED));
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "addon-maker.exe".into());
-            let mut cfg = serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "addon-maker": { "command": exe, "args": ["--mcp"] } } })).unwrap_or_default();
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "fire-maker.exe".into());
+            let mut cfg = serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "fire-maker": { "command": exe, "args": ["--mcp"] } } })).unwrap_or_default();
             ui.add(TextEdit::multiline(&mut cfg).font(FontId::monospace(12.5)).desired_width(f32::INFINITY).desired_rows(7));
             if button(ui, Look::Ghost, Some(Icon::Code), "Copy", 0.0, 32.0).clicked() {
                 ui.ctx().copy_text(cfg.clone());
                 self.toast(ctx, "Copied", false);
             }
+            section(ui, "Updates");
+            ui.label(RichText::new(format!("You have Fire Maker {}.", env!("CARGO_PKG_VERSION"))).color(TEXT));
+            let status = match &self.updater {
+                Updater::Idle => String::new(),
+                Updater::Checking(..) => "Checking...".into(),
+                Updater::UpToDate => "This is the newest version.".into(),
+                Updater::Found(r) => format!("Version {} is ready to install.", r.version.trim_start_matches('v')),
+                Updater::Installing(_, v) => format!("Downloading {}...", v.trim_start_matches('v')),
+                Updater::Failed(e) => e.clone(),
+            };
+            if !status.is_empty() {
+                let col = if matches!(self.updater, Updater::Failed(_)) { DANGER } else { MUTED };
+                ui.add(egui::Label::new(RichText::new(status).color(col)).wrap());
+            }
+            ui.horizontal(|ui| {
+                let busy = matches!(self.updater, Updater::Checking(..) | Updater::Installing(..));
+                if matches!(self.updater, Updater::Found(_)) {
+                    if button(ui, Look::Filled, Some(Icon::Download), "Update and restart", 0.0, 34.0).clicked() {
+                        self.install_update(ctx);
+                    }
+                } else if ui.add_enabled_ui(!busy, |ui| button(ui, Look::Outline, Some(Icon::Download), "Check for updates", 0.0, 34.0)).inner.clicked() {
+                    self.updater = Updater::Checking(crate::update::start_check(self.config.github_token.clone()), true);
+                    self.update_later = false;
+                }
+            });
+            let mut auto = !self.config.no_update_check;
+            if ui.checkbox(&mut auto, "Check for updates when the app starts").changed() {
+                self.config.no_update_check = !auto;
+                self.config.save();
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("GitHub token (optional)").color(MUTED));
+                let r = ui.add(TextEdit::singleline(&mut self.config.github_token).password(true).hint_text("github_pat_...").desired_width(320.0));
+                if r.changed() {
+                    self.config.save();
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "Updates come from the newest release of github.com/{}. A token is only needed while that repo is private (a fine-grained token with Contents: read only). It is kept as plain text in the settings file.",
+                    crate::update::REPO
+                ))
+                .size(12.5)
+                .color(MUTED),
+            );
             section(ui, "About");
-            ui.label(RichText::new(format!("Addon Maker for Minecraft Bedrock {}", env!("CARGO_PKG_VERSION"))).color(TEXT));
+            ui.label(RichText::new(format!("Fire Maker for Minecraft Bedrock {}", env!("CARGO_PKG_VERSION"))).color(TEXT));
             ui.label(RichText::new("Not an official Minecraft product. Not approved by or connected to Mojang or Microsoft.").size(12.5).color(MUTED));
         });
     }
@@ -2181,7 +2556,7 @@ impl AddonMakerApp {
             Dialog::Exported(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let resp = modal(ctx, "exported", "Exported!", |ui| {
-                    ui.label(RichText::new(&name).font(FontId::monospace(14.0)).color(ORANGE));
+                    ui.label(RichText::new(&name).font(FontId::monospace(14.0)).color(accent()));
                     ui.label(RichText::new("Open it and Minecraft imports both packs. Then turn on the behavior pack in your world's settings.").color(Color32::from_gray(210)));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -2213,7 +2588,7 @@ impl AddonMakerApp {
                     ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                         for i in list.iter() {
                             ui.horizontal_top(|ui| {
-                                ui.label(RichText::new(if i.error { "●" } else { "○" }).color(if i.error { DANGER } else { ORANGE }));
+                                ui.label(RichText::new(if i.error { "●" } else { "○" }).color(if i.error { DANGER } else { accent() }));
                                 ui.add(egui::Label::new(RichText::new(&i.text).color(TEXT)).wrap());
                             });
                         }
@@ -2253,7 +2628,10 @@ impl AddonMakerApp {
             }
             Dialog::Ai(prompt) => {
                 let target = self.current_slug().map(|s| name_of(&s));
-                let has_key = !self.config.claude_key.trim().is_empty() || std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+                let has_key = self.config.ai_ready();
+                let setup = self.config.ai_setup();
+                let using = format!("{} · {}", self.config.provider().name, if setup.model.is_empty() { "no model picked" } else { &setup.model });
+                let mut to_settings = false;
                 let mut start = false;
                 let mut reset = false;
                 let mut close = false;
@@ -2262,7 +2640,7 @@ impl AddonMakerApp {
                 modal_w(ctx, "ai", "Make with AI", 560.0, |ui| {
                     match run {
                         None => {
-                            ui.label(RichText::new("Describe what you want, in your own words. Claude makes it with this app's tools.").color(MUTED));
+                            ui.label(RichText::new("Describe what you want, in your own words. The AI makes it with this app's tools.").color(MUTED));
                             ui.add_space(6.0);
                             let r = ui.add(
                                 TextEdit::multiline(prompt)
@@ -2280,12 +2658,18 @@ impl AddonMakerApp {
                                 None => "It makes a new add-on.".to_string(),
                             };
                             ui.label(RichText::new(where_to).size(12.5).color(MUTED));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("Using {using}")).size(12.5).color(MUTED));
+                                if ui.link(RichText::new("Change").size(12.5)).clicked() {
+                                    to_settings = true;
+                                }
+                            });
                             if !has_key {
-                                ui.label(RichText::new("Add your Claude API key in Settings, under AI helper, first. Using it costs a little on your Claude account.").size(12.5).color(ORANGE));
+                                ui.label(RichText::new("Add an API key and pick a model in Settings, under AI helper, first. Each request costs a little on that account.").size(12.5).color(accent()));
                             }
                             ui.add_space(8.0);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let ready = !prompt.trim().is_empty();
+                                let ready = !prompt.trim().is_empty() && has_key;
                                 if ui.add_enabled_ui(ready, |ui| button(ui, Look::Filled, Some(Icon::Sparkle), "Make it", 120.0, 36.0)).inner.clicked() {
                                     start = true;
                                 }
@@ -2302,7 +2686,7 @@ impl AddonMakerApp {
                                 for st in &r.steps {
                                     ui.horizontal(|ui| {
                                         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                        paint_icon(ui.painter(), Icon::Check, rect, ORANGE);
+                                        paint_icon(ui.painter(), Icon::Check, rect, accent());
                                         ui.label(RichText::new(st).color(TEXT));
                                     });
                                 }
@@ -2311,7 +2695,7 @@ impl AddonMakerApp {
                             match &r.end {
                                 None => {
                                     ui.horizontal(|ui| {
-                                        ui.add(egui::Spinner::new().color(ORANGE));
+                                        ui.add(egui::Spinner::new().color(accent()));
                                         ui.label(RichText::new("Working. You can hide this and keep going.").color(MUTED));
                                     });
                                 }
@@ -2345,6 +2729,11 @@ impl AddonMakerApp {
                 if start {
                     let text = std::mem::take(prompt);
                     self.start_ai(text);
+                }
+                if to_settings {
+                    self.tab = Tab::Settings;
+                    self.view = View::Home;
+                    close = true;
                 }
                 if reset {
                     self.ai = None;
@@ -2461,8 +2850,8 @@ fn nav_item(ui: &mut Ui, tab: Tab, tex: Option<TextureId>, active: bool, wide: b
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
     let p = ui.painter();
     if active {
-        p.rect_filled(rect, 10.0, orange_a(26));
-        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(3.0, 26.0)), 2.0, ORANGE);
+        p.rect_filled(rect, 10.0, accent_a(26));
+        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(3.0, 26.0)), 2.0, accent());
     } else if resp.hovered() {
         p.rect_filled(rect, 10.0, Color32::from_white_alpha(10));
     }
@@ -2473,7 +2862,7 @@ fn nav_item(ui: &mut Ui, tab: Tab, tex: Option<TextureId>, active: bool, wide: b
             let img = Rect::from_center_size(icon_c, vec2(24.0, 24.0 * if tab == Tab::Creator { 13.0 / 16.0 } else { 12.0 / 16.0 }));
             p.image(t, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if active { Color32::WHITE } else { Color32::from_gray(170) });
         }
-        (_, None) => paint_icon(p, Icon::Settings, Rect::from_center_size(icon_c, vec2(20.0, 20.0)), if active { ORANGE } else { MUTED }),
+        (_, None) => paint_icon(p, Icon::Settings, Rect::from_center_size(icon_c, vec2(20.0, 20.0)), if active { accent() } else { MUTED }),
     }
     if wide {
         p.text(pos2(rect.left() + 52.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), FontId::proportional(15.0), if active { TEXT } else { MUTED });
@@ -2500,13 +2889,13 @@ fn part_row(ui: &mut Ui, def: &PartDef, tex: Option<TextureId>, ns: &str) -> boo
                 _ => Icon::Grid,
             },
             icon.shrink(4.0),
-            ORANGE,
+            accent(),
         ),
     }
     let name = def.display_name();
     fit_text(p, pos2(rect.left() + 46.0, rect.center().y - 1.0), Align2::LEFT_BOTTOM, if name.is_empty() { def.id() } else { &name }, FontId::proportional(14.0), TEXT, rect.width() - 70.0);
     fit_text(p, pos2(rect.left() + 46.0, rect.center().y + 1.0), Align2::LEFT_TOP, &format!("{ns}:{}", def.id()), FontId::proportional(11.5), MUTED, rect.width() - 70.0);
-    paint_icon(p, Icon::Pencil, Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(14.0, 14.0)), if resp.hovered() { ORANGE } else { MUTED });
+    paint_icon(p, Icon::Pencil, Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(14.0, 14.0)), if resp.hovered() { accent() } else { MUTED });
     ui.add_space(2.0);
     resp.on_hover_text("Edit").on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -2538,7 +2927,7 @@ fn part_tile(ui: &mut Ui, name: &str, tex: Option<TextureId>, uv: Rect) -> egui:
     let p = ui.painter();
     p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
-        p.rect_stroke(rect, 14.0, Stroke::new(2.0, ORANGE), StrokeKind::Inside);
+        p.rect_stroke(rect, 14.0, Stroke::new(2.0, accent()), StrokeKind::Inside);
     }
     let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 124.0));
     p.rect_filled(pic, 10.0, Color32::from_rgb(12, 12, 14));
@@ -2564,7 +2953,7 @@ fn manage_tile(ui: &mut Ui, name: &str, tile: Tile) -> egui::Response {
     let p = ui.painter();
     p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
-        p.rect_stroke(rect, 14.0, Stroke::new(2.0, ORANGE), StrokeKind::Inside);
+        p.rect_stroke(rect, 14.0, Stroke::new(2.0, accent()), StrokeKind::Inside);
     }
     let c = pos2(rect.center().x, rect.top() + 46.0);
     match tile {
@@ -2572,7 +2961,7 @@ fn manage_tile(ui: &mut Ui, name: &str, tile: Tile) -> egui::Response {
         Tile::Image(t, false) => {
             p.image(t, Rect::from_center_size(c, vec2(52.0, 52.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        Tile::Icon(i) => paint_icon(p, i, Rect::from_center_size(c, vec2(40.0, 40.0)), ORANGE),
+        Tile::Icon(i) => paint_icon(p, i, Rect::from_center_size(c, vec2(40.0, 40.0)), accent()),
     }
     fit_text(p, pos2(rect.center().x, rect.bottom() - 22.0), egui::Align2::CENTER_CENTER, name, FontId::proportional(15.5), TEXT, rect.width() - 14.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2584,7 +2973,7 @@ fn pick_tile(ui: &mut Ui, name: &str, tex: TextureId, block: bool) -> egui::Resp
     let p = ui.painter();
     p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
-        p.rect_stroke(rect, 14.0, Stroke::new(2.0, ORANGE), StrokeKind::Inside);
+        p.rect_stroke(rect, 14.0, Stroke::new(2.0, accent()), StrokeKind::Inside);
     }
     let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 124.0));
     p.rect_filled(pic, 10.0, Color32::from_rgb(12, 12, 14));
@@ -2706,8 +3095,8 @@ fn addon_card(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, b
     let n = a.meta.part_count();
     if n > 0 {
         let badge = Rect::from_min_size(art.right_top() + vec2(-66.0, 8.0), vec2(58.0, 22.0));
-        p.rect_filled(badge, 11.0, orange_a(40));
-        p.text(badge.center(), Align2::CENTER_CENTER, format!("{n} part{}", if n == 1 { "" } else { "s" }), FontId::proportional(11.5), ORANGE);
+        p.rect_filled(badge, 11.0, accent_a(40));
+        p.text(badge.center(), Align2::CENTER_CENTER, format!("{n} part{}", if n == 1 { "" } else { "s" }), FontId::proportional(11.5), accent());
     }
     if a.meta.imported {
         let badge = Rect::from_min_size(art.left_top() + vec2(8.0, 8.0), vec2(70.0, 22.0));
@@ -2725,9 +3114,9 @@ fn addon_card(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, b
         rect.width() - 32.0,
     );
     let stroke = if selected {
-        Stroke::new(2.0, ORANGE)
+        Stroke::new(2.0, accent())
     } else if hov {
-        Stroke::new(1.0, orange_a(150))
+        Stroke::new(1.0, accent_a(150))
     } else {
         Stroke::new(1.0, Color32::from_gray(54))
     };
@@ -2744,8 +3133,8 @@ fn folder_card(ui: &mut Ui, name: &str, count: usize, actions: &mut Vec<Action>)
     let p = ui.painter();
     p.rect_filled(rect, 16.0, Color32::from_rgba_unmultiplied(34, 34, 36, 240));
     let art = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 112.0));
-    p.rect_filled(art, 12.0, orange_a(16));
-    paint_icon(p, Icon::Folder, Rect::from_center_size(art.center(), vec2(62.0, 62.0)), ORANGE);
+    p.rect_filled(art, 12.0, accent_a(16));
+    paint_icon(p, Icon::Folder, Rect::from_center_size(art.center(), vec2(62.0, 62.0)), accent());
     fit_text(p, pos2(rect.left() + 16.0, art.bottom() + 14.0), Align2::LEFT_TOP, name, FontId::proportional(16.0), TEXT, rect.width() - 32.0);
     p.text(
         pos2(rect.left() + 16.0, art.bottom() + 38.0),
@@ -2754,7 +3143,7 @@ fn folder_card(ui: &mut Ui, name: &str, count: usize, actions: &mut Vec<Action>)
         FontId::proportional(12.5),
         MUTED,
     );
-    p.rect_stroke(rect, 16.0, Stroke::new(1.0, if resp.hovered() { orange_a(150) } else { Color32::from_gray(54) }), StrokeKind::Inside);
+    p.rect_stroke(rect, 16.0, Stroke::new(1.0, if resp.hovered() { accent_a(150) } else { Color32::from_gray(54) }), StrokeKind::Inside);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
         actions.push(Action::OpenFolder(Some(name.to_string())));
@@ -2782,7 +3171,7 @@ fn addon_row(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, bl
     fit_text(p, pos2(rect.left() + 66.0, rect.center().y - 2.0), Align2::LEFT_BOTTOM, &a.meta.name, FontId::proportional(15.5), TEXT, rect.width() - 260.0);
     p.text(pos2(rect.left() + 66.0, rect.center().y + 2.0), Align2::LEFT_TOP, format!("v{}  ·  {}:", a.version_string(), a.meta.namespace), FontId::proportional(12.5), MUTED);
     p.text(pos2(rect.right() - 18.0, rect.center().y), Align2::RIGHT_CENTER, format!("{} parts", a.meta.part_count()), FontId::proportional(13.0), MUTED);
-    let stroke = if selected { Stroke::new(2.0, ORANGE) } else if resp.hovered() { Stroke::new(1.0, orange_a(150)) } else { Stroke::new(1.0, Color32::from_gray(54)) };
+    let stroke = if selected { Stroke::new(2.0, accent()) } else if resp.hovered() { Stroke::new(1.0, accent_a(150)) } else { Stroke::new(1.0, Color32::from_gray(54)) };
     p.rect_stroke(rect, 12.0, stroke, StrokeKind::Inside);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
@@ -2796,10 +3185,10 @@ fn folder_row(ui: &mut Ui, name: &str, count: usize, actions: &mut Vec<Action>) 
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(34, 34, 36, 240));
-    paint_icon(p, Icon::Folder, Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(30.0, 30.0)), ORANGE);
+    paint_icon(p, Icon::Folder, Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(30.0, 30.0)), accent());
     p.text(pos2(rect.left() + 66.0, rect.center().y - 2.0), Align2::LEFT_BOTTOM, name, FontId::proportional(15.5), TEXT);
     p.text(pos2(rect.left() + 66.0, rect.center().y + 2.0), Align2::LEFT_TOP, format!("Folder  ·  {count} add-ons"), FontId::proportional(12.5), MUTED);
-    p.rect_stroke(rect, 12.0, Stroke::new(1.0, if resp.hovered() { orange_a(150) } else { Color32::from_gray(54) }), StrokeKind::Inside);
+    p.rect_stroke(rect, 12.0, Stroke::new(1.0, if resp.hovered() { accent_a(150) } else { Color32::from_gray(54) }), StrokeKind::Inside);
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         actions.push(Action::OpenFolder(Some(name.to_string())));
     }
@@ -2844,6 +3233,7 @@ impl eframe::App for AddonMakerApp {
         let mut actions = vec![];
         self.poll_ai(&ctx);
         self.watch_disk(&ctx);
+        self.updates(&ctx);
 
         // Files dropped on the window: a png goes into the open painter, packs are imported.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -2919,7 +3309,7 @@ impl eframe::App for AddonMakerApp {
                     for t in &self.toasts {
                         Frame::NONE
                             .fill(if t.error { Color32::from_rgb(70, 28, 28) } else { Color32::from_rgb(40, 40, 42) })
-                            .stroke(Stroke::new(1.0, if t.error { DANGER } else { orange_a(160) }))
+                            .stroke(Stroke::new(1.0, if t.error { DANGER } else { accent_a(160) }))
                             .corner_radius(10)
                             .inner_margin(Margin::symmetric(16, 10))
                             .show(ui, |ui| {

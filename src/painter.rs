@@ -274,7 +274,7 @@ impl PixelPainter {
                 checker(ui.painter(), r, 4.5);
                 ui.painter().rect_filled(r, 3.0, c);
                 let sel = c == self.color;
-                ui.painter().rect_stroke(r, 3.0, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { ORANGE } else { Color32::from_gray(80) }), StrokeKind::Inside);
+                ui.painter().rect_stroke(r, 3.0, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { accent() } else { Color32::from_gray(80) }), StrokeKind::Inside);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.color = c;
                     if self.tool != Tool::Fill {
@@ -316,8 +316,8 @@ impl PixelPainter {
         }
         for (g, label) in guides {
             let r = Rect::from_min_max(rect.min + g.min.to_vec2() * cell, rect.min + g.max.to_vec2() * cell);
-            p.rect_stroke(r, 0.0, Stroke::new(1.0, orange_a(170)), StrokeKind::Inside);
-            p.text(r.left_top() + vec2(3.0, 2.0), egui::Align2::LEFT_TOP, *label, egui::FontId::proportional(11.0), orange_a(220));
+            p.rect_stroke(r, 0.0, Stroke::new(1.0, accent_a(170)), StrokeKind::Inside);
+            p.text(r.left_top() + vec2(3.0, 2.0), egui::Align2::LEFT_TOP, *label, egui::FontId::proportional(11.0), accent_a(220));
         }
         p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Outside);
 

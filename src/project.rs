@@ -964,7 +964,7 @@ fn write_item_scripts(addon: &Addon) -> Result<()> {
     Ok(())
 }
 
-const ITEM_SCRIPT_TEMPLATE: &str = r#"// Made by Addon Maker for the item abilities and effects you picked. It is
+const ITEM_SCRIPT_TEMPLATE: &str = r#"// Made by Fire Maker for the item abilities and effects you picked. It is
 // rewritten each time you save an item, so put your own code in your main script.
 import { world, system, EquipmentSlot, EntityDamageCause } from "@minecraft/server";
 

@@ -14,10 +14,11 @@ mod painter;
 mod picker;
 mod project;
 mod templates;
+mod update;
 mod widgets;
 
 fn main() -> eframe::Result {
-    // `addon-maker --mcp` runs the MCP server for AI apps instead of the window.
+    // `fire-maker --mcp` runs the MCP server for AI apps instead of the window.
     if std::env::args().any(|a| a == "--mcp") {
         let (root, minecraft, author) = app::mcp_settings();
         match project::Workspace::open(root) {
@@ -26,10 +27,12 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let icon = art::iso_block(64);
+    update::clean_up();
+    // Ayub's flame picture, scaled up with sharp pixels.
+    let icon = art::Pixels::from_png(include_bytes!("../assets/icon.png")).map(|p| p.scaled(4)).unwrap_or_else(|| art::iso_block(64));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Addon Maker for Minecraft Bedrock")
+            .with_title("Fire Maker")
             // Opens filling the screen, so nothing is cut off on smaller screens.
             .with_inner_size([1200.0, 720.0])
             .with_min_inner_size([820.0, 560.0])
@@ -39,7 +42,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Addon Maker for Minecraft Bedrock",
+        "Fire Maker",
         options,
         Box::new(|cc| Ok(Box::new(app::AddonMakerApp::new(cc)))),
     )

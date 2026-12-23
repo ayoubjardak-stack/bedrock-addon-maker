@@ -25,6 +25,17 @@ impl Pixels {
     pub fn flat(&self) -> Vec<u8> {
         self.data.iter().flatten().copied().collect()
     }
+    /// Each pixel becomes an n by n square, so pixel art stays sharp.
+    pub fn scaled(&self, n: usize) -> Self {
+        let mut out = Pixels::new(self.w * n, self.h * n);
+        for y in 0..out.h {
+            for x in 0..out.w {
+                out.set(x, y, self.get(x / n, y / n));
+            }
+        }
+        out
+    }
+
     pub fn from_png(bytes: &[u8]) -> Option<Self> {
         let img = image::load_from_memory(bytes).ok()?.to_rgba8();
         let (w, h) = (img.width() as usize, img.height() as usize);

@@ -10,15 +10,68 @@ pub const SIDEBAR: Color32 = Color32::from_rgb(22, 22, 23);
 pub const SURFACE: Color32 = Color32::from_rgb(30, 30, 31);
 pub const SURFACE2: Color32 = Color32::from_rgb(44, 44, 46);
 pub const BORDER: Color32 = Color32::from_rgb(64, 64, 66);
-pub const ORANGE: Color32 = Color32::from_rgb(255, 166, 26);
-pub const ORANGE_HOVER: Color32 = Color32::from_rgb(255, 186, 74);
 pub const TEXT: Color32 = Color32::from_rgb(236, 236, 236);
 pub const MUTED: Color32 = Color32::from_rgb(140, 140, 144);
-pub const ON_ORANGE: Color32 = Color32::from_rgb(28, 20, 6);
 pub const DANGER: Color32 = Color32::from_rgb(235, 87, 87);
 
-pub fn orange_a(a: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 166, 26, a)
+/// A colour theme: the accent colour on buttons, switches and headers.
+pub struct Theme {
+    pub key: &'static str,
+    pub name: &'static str,
+    accent: [u8; 3],
+    hover: [u8; 3],
+    on_accent: [u8; 3],
+    card_head: [u8; 3],
+}
+
+/// The themes in Settings. The first is the default.
+pub const THEMES: [Theme; 5] = [
+    Theme { key: "blue", name: "Blue", accent: [56, 152, 255], hover: [104, 178, 255], on_accent: [6, 18, 38], card_head: [16, 38, 70] },
+    Theme { key: "orange", name: "Orange", accent: [255, 166, 26], hover: [255, 186, 74], on_accent: [28, 20, 6], card_head: [60, 42, 14] },
+    Theme { key: "red", name: "Red", accent: [240, 72, 60], hover: [250, 110, 98], on_accent: [36, 6, 4], card_head: [66, 20, 18] },
+    Theme { key: "green", name: "Green", accent: [74, 200, 96], hover: [112, 220, 130], on_accent: [6, 30, 10], card_head: [20, 54, 26] },
+    Theme { key: "purple", name: "Purple", accent: [168, 110, 255], hover: [192, 150, 255], on_accent: [22, 10, 40], card_head: [44, 28, 74] },
+];
+
+static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Picks the theme by its key. Unknown keys get the default (blue).
+pub fn set_theme(key: &str) {
+    let i = THEMES.iter().position(|t| t.key == key).unwrap_or(0);
+    THEME.store(i, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn theme() -> &'static Theme {
+    &THEMES[THEME.load(std::sync::atomic::Ordering::Relaxed).min(THEMES.len() - 1)]
+}
+
+fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// The accent colour of the theme.
+pub fn accent() -> Color32 {
+    rgb(theme().accent)
+}
+
+pub fn accent_hover() -> Color32 {
+    rgb(theme().hover)
+}
+
+/// Text on a filled accent button.
+pub fn on_accent() -> Color32 {
+    rgb(theme().on_accent)
+}
+
+pub fn accent_a(a: u8) -> Color32 {
+    let c = theme().accent;
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
+}
+
+impl Theme {
+    pub fn color(&self) -> Color32 {
+        rgb(self.accent)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -242,8 +295,8 @@ pub enum Look {
 pub fn button(ui: &mut Ui, look: Look, icon: Option<Icon>, label: &str, min_w: f32, h: f32) -> Response {
     let font = FontId::proportional(14.5);
     let text_color = match look {
-        Look::Filled => ON_ORANGE,
-        Look::Outline => ORANGE,
+        Look::Filled => on_accent(),
+        Look::Outline => accent(),
         Look::Ghost => TEXT,
         Look::Danger => DANGER,
     };
@@ -257,11 +310,11 @@ pub fn button(ui: &mut Ui, look: Look, icon: Option<Icon>, label: &str, min_w: f
         let radius = CornerRadius::same(10);
         match look {
             Look::Filled => {
-                p.rect_filled(rect, radius, if hov { ORANGE_HOVER } else { ORANGE });
+                p.rect_filled(rect, radius, if hov { accent_hover() } else { accent() });
             }
             Look::Outline => {
-                p.rect_filled(rect, radius, orange_a(if hov { 46 } else { 24 }));
-                p.rect_stroke(rect, radius, Stroke::new(1.2, orange_a(200)), StrokeKind::Inside);
+                p.rect_filled(rect, radius, accent_a(if hov { 46 } else { 24 }));
+                p.rect_stroke(rect, radius, Stroke::new(1.2, accent_a(200)), StrokeKind::Inside);
             }
             Look::Ghost => {
                 p.rect_filled(rect, radius, Color32::from_white_alpha(if hov { 18 } else { 4 }));
@@ -296,7 +349,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, framed: bool, active: boo
         } else if hov {
             p.rect_filled(rect, 10.0, Color32::from_white_alpha(14));
         }
-        let col = if active { ORANGE } else { TEXT };
+        let col = if active { accent() } else { TEXT };
         paint_icon(p, icon, rect.shrink(size * 0.27), col);
     }
     resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
@@ -307,8 +360,8 @@ pub fn fab(ui: &mut Ui, icon: Icon, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let p = ui.painter();
     p.circle_filled(rect.center() + vec2(0.0, 3.0), size / 2.0, Color32::from_black_alpha(90));
-    p.circle_filled(rect.center(), size / 2.0, if resp.hovered() { ORANGE_HOVER } else { ORANGE });
-    paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.42)), ON_ORANGE);
+    p.circle_filled(rect.center(), size / 2.0, if resp.hovered() { accent_hover() } else { accent() });
+    paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.42)), on_accent());
     resp.on_hover_text("New add-on").on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -564,8 +617,10 @@ pub fn code_editor(ui: &mut Ui, text: &mut String, lang: Lang, editable: bool, m
 
 // ------------------------------------------------------------------ phone-style cards
 
-/// Brown of the card headers, like the phone app's editor.
-pub const CARD_HEAD: Color32 = Color32::from_rgb(60, 42, 14);
+/// The card headers: a dark shade of the theme's colour.
+pub fn card_head() -> Color32 {
+    rgb(theme().card_head)
+}
 /// Blue-grey of the card bodies.
 pub const CARD_BODY: Color32 = Color32::from_rgb(31, 34, 42);
 
@@ -577,7 +632,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
     let p = ui.painter();
-    let track = if *on { ORANGE } else { Color32::from_gray(110) };
+    let track = if *on { accent() } else { Color32::from_gray(110) };
     p.rect_filled(rect, 14.0, track);
     let x = egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t);
     p.circle_filled(pos2(x, rect.center().y), 10.5, Color32::from_rgb(28, 28, 30));
@@ -587,10 +642,10 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
 fn small_square(ui: &mut Ui, minus: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 7.0, orange_a(if resp.hovered() { 50 } else { 20 }));
-    p.rect_stroke(rect, 7.0, Stroke::new(1.2, ORANGE), StrokeKind::Inside);
+    p.rect_filled(rect, 7.0, accent_a(if resp.hovered() { 50 } else { 20 }));
+    p.rect_stroke(rect, 7.0, Stroke::new(1.2, accent()), StrokeKind::Inside);
     let c = rect.center();
-    let s = Stroke::new(1.8, ORANGE);
+    let s = Stroke::new(1.8, accent());
     p.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], s);
     if !minus {
         p.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], s);
@@ -629,7 +684,7 @@ pub fn card(ui: &mut Ui, title: &str, tip: &str, toggle: Option<&mut bool>, body
     let w = ui.available_width();
     let open = toggle.as_ref().map(|t| **t).unwrap_or(true);
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::Frame::NONE.fill(CARD_HEAD).corner_radius(CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } }).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+    egui::Frame::NONE.fill(card_head()).corner_radius(CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } }).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
         ui.set_width(w - 32.0);
         ui.horizontal(|ui| {
             let r = ui.label(egui::RichText::new(title).font(FontId::monospace(15.5)).color(TEXT).strong());

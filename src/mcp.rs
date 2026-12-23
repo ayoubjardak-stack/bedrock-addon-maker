@@ -1,5 +1,5 @@
 //! An MCP server, so an AI (like Claude) can make add-ons with this app.
-//! Run `addon-maker --mcp`: it speaks JSON-RPC over stdin and stdout and works
+//! Run `fire-maker --mcp`: it speaks JSON-RPC over stdin and stdout and works
 //! on the same workspace folder as the app.
 
 use crate::content::{BlockDef, EntityDef, ItemDef, RecipeDef, RecipeKind};
@@ -369,7 +369,7 @@ impl Server {
                 Ok(json!({
                     "protocolVersion": want,
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "addon-maker", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": "fire-maker", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": "Makes Minecraft Bedrock add-ons. Start with list_addons or create_addon, call list_templates to see what can be made, add parts, then check_addon and export_addon."
                 }))
             }
@@ -436,7 +436,7 @@ mod tests {
     fn an_ai_can_make_and_export_an_addon() {
         let (_d, mut s) = server();
         let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "addon-maker");
+        assert_eq!(init["result"]["serverInfo"]["name"], "fire-maker");
         assert!(s.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
         let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         assert!(list["result"]["tools"].as_array().unwrap().len() >= 15);

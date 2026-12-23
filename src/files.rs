@@ -147,7 +147,7 @@ impl FilesView {
                 ScrollArea::vertical().id_salt("filelist").auto_shrink([false, false]).max_height(height - 40.0).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (pack, title) in [("BP", "Behavior pack"), ("RP", "Resource pack")] {
-                        ui.label(RichText::new(title.to_uppercase()).size(11.5).color(ORANGE).strong());
+                        ui.label(RichText::new(title.to_uppercase()).size(11.5).color(accent()).strong());
                         let mut last_dir = String::new();
                         for rel in list_files(&addon.dir.join(pack)) {
                             let r = rel.to_string_lossy().replace('\\', "/");
@@ -165,7 +165,7 @@ impl FilesView {
                             let sel = self.selected.as_ref().is_some_and(|(p, s)| p == pack && *s == rel);
                             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
                             if sel {
-                                ui.painter().rect_filled(rect, 6.0, orange_a(40));
+                                ui.painter().rect_filled(rect, 6.0, accent_a(40));
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(rect, 6.0, Color32::from_white_alpha(10));
                             }
@@ -206,7 +206,7 @@ impl FilesView {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{pack}/{}", rel.to_string_lossy().replace('\\', "/"))).font(FontId::monospace(14.0)).color(TEXT));
                     if self.dirty() {
-                        ui.label(RichText::new("not saved").color(ORANGE));
+                        ui.label(RichText::new("not saved").color(accent()));
                     }
                 });
                 if let Some(note) = managed(addon, &pack, &rel) {

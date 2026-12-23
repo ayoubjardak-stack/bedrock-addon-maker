@@ -1,11 +1,11 @@
 ---
 name: bedrock-addon-maker
-description: Make Minecraft Bedrock add-ons (items, weapons, tools, armor, food, blocks, mobs, recipes, tick functions) with Ayub's Addon Maker app through its MCP server. Use when asked to create or change a Bedrock add-on, mod or item and the addon-maker MCP tools are available.
+description: Make Minecraft Bedrock add-ons (items, weapons, tools, armor, food, blocks, mobs, recipes, tick functions) with Ayub's Fire Maker app through its MCP server. Use when asked to create or change a Bedrock add-on, mod or item and the fire-maker MCP tools are available.
 ---
 
-# Making Bedrock add-ons with Addon Maker
+# Making Bedrock add-ons with Fire Maker
 
-Addon Maker is a Windows app for making Minecraft Bedrock add-ons. Run `addon-maker.exe --mcp` and it works as an MCP server over stdin and stdout. It uses the same workspace folder as the app (by default `Documents\Bedrock Addon Maker`), so anything you make shows up in the app too.
+Fire Maker is a Windows app for making Minecraft Bedrock add-ons. Run `fire-maker.exe --mcp` and it works as an MCP server over stdin and stdout. It uses the same workspace folder as the app (by default `Documents\Bedrock Fire Maker`), so anything you make shows up in the app too.
 
 ## Set up (once)
 
@@ -14,8 +14,8 @@ In the app, Settings > AI apps (MCP) shows this config with the right path and a
 ```json
 {
   "mcpServers": {
-    "addon-maker": {
-      "command": "C:\\path\\to\\addon-maker.exe",
+    "fire-maker": {
+      "command": "C:\\path\\to\\fire-maker.exe",
       "args": ["--mcp"]
     }
   }
