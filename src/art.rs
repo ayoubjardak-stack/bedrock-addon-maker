@@ -182,6 +182,7 @@ pub fn item_placeholder(id: &str) -> Pixels {
     p
 }
 
+#[cfg(test)]
 pub fn item_placeholder_png(id: &str) -> Vec<u8> {
     item_placeholder(id).png()
 }

@@ -10,6 +10,7 @@ mod import;
 mod install;
 mod painter;
 mod project;
+mod templates;
 mod widgets;
 
 fn main() -> eframe::Result {
@@ -17,8 +18,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Addon Maker for Minecraft Bedrock")
-            .with_inner_size([1366.0, 820.0])
-            .with_min_inner_size([1024.0, 640.0])
+            // Opens filling the screen, so nothing is cut off on smaller screens.
+            .with_inner_size([1200.0, 720.0])
+            .with_min_inner_size([820.0, 560.0])
+            .with_maximized(true)
             .with_drag_and_drop(true)
             .with_icon(egui::IconData { rgba: icon.flat(), width: icon.w as u32, height: icon.h as u32 }),
         ..Default::default()

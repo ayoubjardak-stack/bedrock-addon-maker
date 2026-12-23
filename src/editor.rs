@@ -5,11 +5,13 @@ use crate::art;
 use crate::content::{self, DropDef, RecipeKind, BIOME_TAGS};
 use crate::painter::{quadruped_guides, PixelPainter};
 use crate::project::{identifier, Addon, AddonMeta, Part, PartDef};
+use crate::templates;
 use crate::widgets::*;
 use egui::{vec2, Color32, FontId, Layout, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
 
-const VANILLA: [&str; 24] = [
+const VANILLA: [&str; 31] = [
+    "arrow", "bowl", "glass_bottle", "breeze_rod", "snowball", "oak_log", "amethyst_shard",
     "diamond", "iron_ingot", "gold_ingot", "emerald", "netherite_ingot", "copper_ingot", "coal", "redstone", "lapis_lazuli", "stick",
     "string", "leather", "feather", "bone", "rotten_flesh", "gunpowder", "apple", "wheat", "cobblestone", "oak_planks", "glass",
     "iron_block", "blaze_rod", "ender_pearl",
@@ -40,7 +42,8 @@ pub struct PartEditor {
 
 fn placeholder(def: &PartDef, label: &str) -> art::Pixels {
     match def {
-        PartDef::Item(x) => art::item_placeholder(if x.id.is_empty() { &x.display_name } else { &x.id }),
+        PartDef::Item(x) if label == "Worn" => templates::armor_layer(x),
+        PartDef::Item(x) => templates::icon(x),
         PartDef::Block(x) => art::block_placeholder(&format!("{}{}", x.id, label)),
         PartDef::Entity(x) => art::entity_placeholder(&x.egg_base, &x.egg_spots),
         PartDef::Recipe(_) => art::Pixels::new(16, 16),
@@ -203,7 +206,7 @@ impl PartEditor {
                             }
                             self.painters[self.right_tab].1.replace_with(px);
                         }
-                        if matches!(self.draft, PartDef::Item(_) | PartDef::Block(_)) {
+                        if matches!(self.draft, PartDef::Item(_) | PartDef::Block(_)) && self.painters[self.right_tab].0 != "Worn" {
                             let p = &mut self.painters[self.right_tab].1;
                             let mut size = p.px.w;
                             egui::ComboBox::from_id_salt("tex_size").selected_text(format!("{size}×{size}")).width(84.0).show_ui(ui, |ui| {
@@ -249,7 +252,11 @@ impl PartEditor {
             });
         });
 
-        if self.is_new() && before.id() != self.draft.id() && !self.painters.iter().any(|(_, p)| p.dirty) {
+        let look = |d: &PartDef| match d {
+            PartDef::Item(x) => format!("{}/{}/{}", x.template, x.tier, x.armor_slot),
+            _ => String::new(),
+        };
+        if self.is_new() && (before.id() != self.draft.id() || look(&before) != look(&self.draft)) && !self.painters.iter().any(|(_, p)| p.dirty) {
             // Nothing painted yet: make the placeholder fit the new name.
             self.painters.clear();
             self.sync_painters(addon);
@@ -279,7 +286,7 @@ impl PartEditor {
             }
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(DANGER));
-            } else if dirty {
+            } else if dirty || self.is_new() {
                 ui.label(RichText::new("Not saved yet").color(ORANGE));
             } else {
                 ui.label(RichText::new("Saved").color(MUTED));
@@ -359,6 +366,10 @@ impl PartEditor {
                 ui.checkbox(&mut x.hand_equipped, "Held like a tool or sword");
                 ui.checkbox(&mut x.glint, "Enchanted shine");
                 ui.checkbox(&mut x.allow_off_hand, "Can be held in the off hand");
+                if let Some(tp) = templates::find(&x.template) {
+                    let tier = templates::tiers_of(tp).iter().find(|t| t.key == x.tier).map(|t| format!("{} ", t.name)).unwrap_or_default();
+                    ui.label(RichText::new(format!("Started from the {tier}{} template. Change anything below.", tp.name.to_lowercase())).size(12.5).color(MUTED));
+                }
                 section(ui, "Tool and weapon");
                 field_row(ui, "Durability", |ui| {
                     ui.add(egui::DragValue::new(&mut x.durability).range(0..=10000));
@@ -367,9 +378,66 @@ impl PartEditor {
                 field_row(ui, "Attack damage", |ui| {
                     ui.add(egui::DragValue::new(&mut x.damage).range(0..=200));
                 });
+                ui.checkbox(&mut x.weapon, "Melee weapon (can't break blocks in creative)");
+                field_row(ui, "Mines faster", |ui| {
+                    choice(ui, "tool", &mut x.tool, &[("", "Nothing"), ("pickaxe", "Stone and ores (pickaxe)"), ("axe", "Wood (axe)"), ("shovel", "Dirt and sand (shovel)"), ("hoe", "Crops and leaves (hoe)"), ("paxel", "Pickaxe, axe and shovel"), ("sword", "Webs (sword)"), ("shears", "Webs, leaves, wool (shears)")]);
+                });
+                if !x.tool.is_empty() && x.tool != "sword" && x.tool != "shears" {
+                    field_row(ui, "Mining speed", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.dig_speed).range(1.0..=50.0).speed(0.2).max_decimals(1));
+                        ui.label(RichText::new("iron is 6, diamond 8").size(12.0).color(MUTED));
+                    });
+                    field_row(ui, "Mining tier", |ui| {
+                        choice(ui, "tier", &mut x.tier, &[("", "None"), ("wood", "Wood"), ("stone", "Stone"), ("iron", "Iron"), ("gold", "Gold"), ("diamond", "Diamond"), ("netherite", "Netherite"), ("custom", "Netherite (custom material)")]);
+                    });
+                }
+                field_row(ui, "Ability", |ui| {
+                    choice(ui, "ability", &mut x.ability, &[("", "None"), ("smash", "Smash when falling (mace)"), ("lunge", "Lunge forward when used (spear)")]);
+                });
+                if !x.ability.is_empty() {
+                    ui.label(RichText::new("Abilities use a script. Scripts are turned on for this add-on when you save.").size(12.0).color(MUTED));
+                }
+                section(ui, "Enchanting and repair");
+                field_row(ui, "Enchantments", |ui| {
+                    choice(ui, "ench", &mut x.enchant_slot, &[("", "None"), ("sword", "Sword"), ("axe", "Axe"), ("pickaxe", "Pickaxe"), ("shovel", "Shovel"), ("hoe", "Hoe"), ("bow", "Bow"), ("crossbow", "Crossbow"), ("shears", "Shears"), ("fishing_rod", "Fishing rod"), ("armor_head", "Helmet"), ("armor_torso", "Chestplate"), ("armor_legs", "Leggings"), ("armor_feet", "Boots"), ("all", "All")]);
+                });
+                if !x.enchant_slot.is_empty() {
+                    field_row(ui, "Enchantability", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.enchant_value).range(1..=50));
+                        ui.label(RichText::new("higher gets better enchantments").size(12.0).color(MUTED));
+                    });
+                }
+                if x.durability > 0 {
+                    field_row(ui, "Repaired with", |ui| item_field(ui, "repair", &mut x.repair_item, own));
+                }
+                section(ui, "Armor");
+                field_row(ui, "Worn on", |ui| {
+                    choice(ui, "armor", &mut x.armor_slot, &[("", "Not armor"), ("head", "Head"), ("chest", "Body"), ("legs", "Legs"), ("feet", "Feet")]);
+                });
+                if !x.armor_slot.is_empty() {
+                    field_row(ui, "Armor points", |ui| {
+                        ui.add(egui::DragValue::new(&mut x.protection).range(0..=20));
+                    });
+                    ui.label(RichText::new("The Worn texture on the right is how it looks on the player.").size(12.0).color(MUTED));
+                }
+                section(ui, "Shooting and throwing");
+                field_row(ui, "Shoots", |ui| {
+                    choice(ui, "shoot", &mut x.shooter, &[("", "Nothing"), ("bow", "Like a bow"), ("crossbow", "Like a crossbow")]);
+                });
+                if !x.shooter.is_empty() {
+                    field_row(ui, "Ammo", |ui| item_field(ui, "ammo", &mut x.ammo, own));
+                }
+                field_row(ui, "Throws", |ui| {
+                    ui.add(TextEdit::singleline(&mut x.throws).hint_text("entity id, like minecraft:snowball").desired_width(220.0));
+                });
+                field_row(ui, "Cooldown", |ui| {
+                    ui.add(egui::DragValue::new(&mut x.cooldown).range(0.0..=60.0).speed(0.1).max_decimals(1).suffix(" s"));
+                    ui.label(RichText::new("0 = none").size(12.0).color(MUTED));
+                });
                 section(ui, "Food");
-                ui.checkbox(&mut x.food, "You can eat it");
+                ui.checkbox(&mut x.food, "You can eat or drink it");
                 if x.food {
+                    ui.checkbox(&mut x.drink, "Drunk, not eaten");
                     field_row(ui, "Hunger points", |ui| {
                         ui.add(egui::DragValue::new(&mut x.nutrition).range(0..=20));
                     });
@@ -377,6 +445,7 @@ impl PartEditor {
                         ui.add(egui::Slider::new(&mut x.saturation, 0.0..=2.0).max_decimals(1));
                     });
                     ui.checkbox(&mut x.can_always_eat, "Can eat even when full");
+                    field_row(ui, "Leaves behind", |ui| item_field(ui, "leaves", &mut x.leaves_item, own));
                 }
                 section(ui, "Fuel");
                 field_row(ui, "Burn seconds", |ui| {
@@ -686,6 +755,16 @@ pub fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         let (r, _) = ui.allocate_exact_size(vec2(150.0, 24.0), egui::Sense::hover());
         ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), MUTED);
         add(ui);
+    });
+}
+
+/// A drop-down of (value, label) pairs.
+fn choice(ui: &mut Ui, id: &str, value: &mut String, options: &[(&str, &str)]) {
+    let shown = options.iter().find(|(k, _)| *k == value.as_str()).map(|(_, l)| l.to_string()).unwrap_or_else(|| value.clone());
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+        for (k, l) in options {
+            ui.selectable_value(value, k.to_string(), *l);
+        }
     });
 }
 

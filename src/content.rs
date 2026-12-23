@@ -48,6 +48,36 @@ pub struct ItemDef {
     pub can_always_eat: bool,
     /// Seconds it burns in a furnace, 0 for not a fuel.
     pub fuel: f32,
+    /// The template it started from, e.g. `sword`. Only picks the starting texture.
+    pub template: String,
+    /// Material of a tool, weapon or armor piece: wood, stone, iron, gold, diamond, netherite, leather, chain or custom.
+    pub tier: String,
+    /// Mines faster with: "", pickaxe, axe, shovel, hoe, paxel, sword or shears.
+    pub tool: String,
+    pub dig_speed: f32,
+    /// A melee weapon: it can't break blocks in creative.
+    pub weapon: bool,
+    /// Which enchantments it takes: "", sword, pickaxe, bow, armor_head and so on.
+    pub enchant_slot: String,
+    pub enchant_value: u32,
+    /// Item that repairs it in an anvil, "" for none.
+    pub repair_item: String,
+    /// Worn as armor: "", head, chest, legs or feet.
+    pub armor_slot: String,
+    pub protection: u32,
+    /// Shoots like a "bow" or "crossbow", "" for neither.
+    pub shooter: String,
+    pub ammo: String,
+    /// Entity it throws when used, like minecraft:snowball. "" for none.
+    pub throws: String,
+    /// Drunk instead of eaten.
+    pub drink: bool,
+    /// Item left after eating or drinking, like minecraft:bowl.
+    pub leaves_item: String,
+    /// Seconds before it can be used again, 0 for none.
+    pub cooldown: f32,
+    /// Script ability: "", smash (mace) or lunge (spear). Turns scripts on.
+    pub ability: String,
     pub extra: String,
 }
 
@@ -68,6 +98,23 @@ impl Default for ItemDef {
             saturation: 0.6,
             can_always_eat: false,
             fuel: 0.0,
+            template: String::new(),
+            tier: String::new(),
+            tool: String::new(),
+            dig_speed: 6.0,
+            weapon: false,
+            enchant_slot: String::new(),
+            enchant_value: 10,
+            repair_item: String::new(),
+            armor_slot: String::new(),
+            protection: 0,
+            shooter: String::new(),
+            ammo: "minecraft:arrow".into(),
+            throws: String::new(),
+            drink: false,
+            leaves_item: String::new(),
+            cooldown: 0.0,
+            ability: String::new(),
             extra: String::new(),
         }
     }
@@ -96,15 +143,86 @@ pub fn item_json(ns: &str, it: &ItemDef) -> Result<Value, String> {
         c.insert("minecraft:damage".into(), json!({ "value": it.damage }));
     }
     if it.food {
-        c.insert(
-            "minecraft:food".into(),
-            json!({ "nutrition": it.nutrition, "saturation_modifier": it.saturation, "can_always_eat": it.can_always_eat }),
-        );
+        let mut food = json!({ "nutrition": it.nutrition, "saturation_modifier": it.saturation, "can_always_eat": it.can_always_eat });
+        if !it.leaves_item.trim().is_empty() {
+            food["using_converts_to"] = json!(full_id(&it.leaves_item));
+        }
+        c.insert("minecraft:food".into(), food);
         c.insert("minecraft:use_modifiers".into(), json!({ "use_duration": 1.6, "movement_modifier": 0.35 }));
-        c.insert("minecraft:use_animation".into(), json!("eat"));
+        c.insert("minecraft:use_animation".into(), json!(if it.drink { "drink" } else { "eat" }));
     }
     if it.fuel > 0.0 {
         c.insert("minecraft:fuel".into(), json!({ "duration": it.fuel }));
+    }
+    let mut tags: Vec<String> = vec![];
+    let tool = it.tool.as_str();
+    if !tool.is_empty() {
+        let speeds = dig_speeds(tool, it.dig_speed);
+        if !speeds.is_empty() {
+            c.insert("minecraft:digger".into(), json!({ "use_efficiency": true, "destroy_speeds": speeds }));
+        }
+        let kinds: &[&str] = match tool {
+            "paxel" => &["pickaxe", "axe", "shovel"],
+            "pickaxe" | "axe" | "shovel" | "hoe" | "sword" => std::slice::from_ref(&tool),
+            _ => &[],
+        };
+        for k in kinds {
+            tags.push(format!("minecraft:is_{k}"));
+        }
+        if tool != "sword" && tool != "shears" {
+            tags.push("minecraft:is_tool".into());
+        }
+        if let Some(t) = tier_tag(&it.tier) {
+            tags.push(t.into());
+        }
+    }
+    if it.weapon {
+        c.insert("minecraft:can_destroy_in_creative".into(), json!(false));
+    }
+    if !it.armor_slot.is_empty() {
+        c.insert("minecraft:wearable".into(), json!({ "slot": armor_slot_name(&it.armor_slot), "protection": it.protection }));
+        tags.push("minecraft:is_armor".into());
+    }
+    if !it.enchant_slot.is_empty() {
+        c.insert("minecraft:enchantable".into(), json!({ "slot": it.enchant_slot, "value": it.enchant_value.clamp(1, 50) }));
+    }
+    if it.durability > 0 {
+        let mut repair = vec![json!({
+            "items": [full],
+            "repair_amount": "context.other->query.remaining_durability + 0.05 * context.other->query.max_durability"
+        })];
+        if !it.repair_item.trim().is_empty() {
+            repair.insert(0, json!({ "items": [full_id(&it.repair_item)], "repair_amount": "query.max_durability * 0.25" }));
+        }
+        c.insert("minecraft:repairable".into(), json!({ "repair_items": repair }));
+    }
+    match it.shooter.as_str() {
+        "bow" | "crossbow" => {
+            let crossbow = it.shooter == "crossbow";
+            let ammo = if it.ammo.trim().is_empty() { "minecraft:arrow".to_string() } else { full_id(&it.ammo) };
+            c.insert(
+                "minecraft:shooter".into(),
+                json!({
+                    "ammunition": [{ "item": ammo, "use_offhand": true, "search_inventory": true, "use_in_creative": true }],
+                    "max_draw_duration": if crossbow { 1.25 } else { 1.0 },
+                    "scale_power_by_draw_duration": true,
+                    "charge_on_draw": crossbow
+                }),
+            );
+            c.insert("minecraft:use_modifiers".into(), json!({ "use_duration": 3600, "movement_modifier": 0.35 }));
+            c.insert("minecraft:use_animation".into(), json!(if crossbow { "crossbow" } else { "bow" }));
+        }
+        _ => {}
+    }
+    if !it.throws.trim().is_empty() {
+        c.insert("minecraft:throwable".into(), json!({ "do_swing_animation": true, "launch_power_scale": 1.0, "max_launch_power": 1.0 }));
+        c.insert("minecraft:projectile".into(), json!({ "projectile_entity": full_id(&it.throws) }));
+    }
+    if it.cooldown > 0.0 {
+        c.insert("minecraft:cooldown".into(), json!({ "category": full, "duration": it.cooldown }));
+    }
+    if !tags.is_empty() {
+        c.insert("minecraft:tags".into(), json!({ "tags": tags }));
     }
     merge_extra(&mut c, &it.extra)?;
     Ok(json!({
@@ -112,6 +230,73 @@ pub fn item_json(ns: &str, it: &ItemDef) -> Result<Value, String> {
         "minecraft:item": {
             "description": { "identifier": full, "menu_category": { "category": it.category } },
             "components": c
+        }
+    }))
+}
+
+/// What a tool mines faster. Block tags are the ones vanilla blocks carry.
+fn dig_speeds(tool: &str, speed: f32) -> Vec<Value> {
+    let tags = |q: &str, speed: f32| json!({ "block": { "tags": q }, "speed": speed });
+    let pick = "query.any_tag('stone', 'metal', 'rail', 'diamond_pick_diggable', 'iron_pick_diggable', 'stone_pick_diggable', 'gold_pick_diggable', 'wood_pick_diggable')";
+    let axe = "query.any_tag('wood', 'log', 'pumpkin', 'plant')";
+    let shovel = "query.any_tag('dirt', 'sand', 'gravel', 'grass', 'snow')";
+    match tool {
+        "pickaxe" => vec![tags(pick, speed)],
+        "axe" => vec![tags(axe, speed)],
+        "shovel" => vec![tags(shovel, speed)],
+        "hoe" => vec![tags("query.any_tag('plant', 'crop', 'leaves')", speed)],
+        "paxel" => vec![tags(pick, speed), tags(axe, speed), tags(shovel, speed)],
+        "sword" => vec![json!({ "block": "minecraft:web", "speed": 15 }), json!({ "block": "minecraft:bamboo", "speed": 10 })],
+        "shears" => vec![json!({ "block": "minecraft:web", "speed": 15 }), tags("query.any_tag('leaves', 'wool')", 5.0)],
+        _ => vec![],
+    }
+}
+
+/// Vanilla tier tag, which decides which blocks a pickaxe can mine and drop.
+fn tier_tag(tier: &str) -> Option<&'static str> {
+    Some(match tier {
+        "wood" => "minecraft:wooden_tier",
+        "stone" => "minecraft:stone_tier",
+        "iron" => "minecraft:iron_tier",
+        "gold" => "minecraft:golden_tier",
+        "diamond" => "minecraft:diamond_tier",
+        "netherite" | "custom" => "minecraft:netherite_tier",
+        _ => return None,
+    })
+}
+
+fn armor_slot_name(slot: &str) -> &'static str {
+    match slot {
+        "head" => "slot.armor.head",
+        "legs" => "slot.armor.legs",
+        "feet" => "slot.armor.feet",
+        _ => "slot.armor.chest",
+    }
+}
+
+/// The resource pack file that makes worn armor show on the player.
+pub fn armor_attachable_json(ns: &str, it: &ItemDef) -> Option<Value> {
+    let (geo, var) = match it.armor_slot.as_str() {
+        "head" => ("geometry.humanoid.armor.helmet", "variable.helmet_layer_visible = 0.0;"),
+        "chest" => ("geometry.humanoid.armor.chestplate", "variable.chest_layer_visible = 0.0;"),
+        "legs" => ("geometry.humanoid.armor.leggings", "variable.leg_layer_visible = 0.0;"),
+        "feet" => ("geometry.humanoid.armor.boots", "variable.boot_layer_visible = 0.0;"),
+        _ => return None,
+    };
+    Some(json!({
+        "format_version": "1.10.0",
+        "minecraft:attachable": {
+            "description": {
+                "identifier": format!("{ns}:{}", it.id),
+                "materials": { "default": "armor", "enchanted": "armor_enchanted" },
+                "textures": {
+                    "default": format!("textures/models/armor/{ns}_{}", it.id),
+                    "enchanted": "textures/misc/enchanted_item_glint"
+                },
+                "geometry": { "default": geo },
+                "scripts": { "parent_setup": var },
+                "render_controllers": ["controller.render.armor"]
+            }
         }
     }))
 }

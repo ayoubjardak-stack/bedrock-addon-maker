@@ -8,11 +8,12 @@ The main screen follows a phone add-on maker layout, made for a wide PC window: 
 
 - **Create new addon** makes a behavior pack and a resource pack with linked `manifest.json` files, pack icons and texts.
 - **Editors** for each part, with the settings on the left and a texture painter and live JSON preview on the right:
-  - **Items:** creative tab, stack size, held like a tool, enchanted shine, off hand, durability, attack damage, food, fuel.
+  - **Items:** creative tab, stack size, held like a tool, enchanted shine, off hand, durability, attack damage, melee weapon, faster mining with a tier, smash or lunge ability, enchantments, repair item, armor slot and points, shooting like a bow or crossbow, throwing, cooldown, food or drink and what it leaves behind, fuel.
   - **Blocks:** break time, blast resistance, glow, light blocking, slipperiness, sound, solid / see-through / glass-like, separate top and bottom textures, catches fire, map colour, drops itself / an item / nothing (loot table).
   - **Entities:** health, speed, hit box, size, knockback resistance, fire immunity, attacks with targets, spawn egg colours, drops (loot table), natural spawning with biomes, group size and weight (spawn rules), the built-in four-legged model or an imported Blockbench `.geo.json`, the game's walk and look animations.
   - **Recipes:** shaped crafting, any-order crafting, furnace. Pick ids from your own items and blocks or common Minecraft ones.
   - **Extra components:** any Bedrock component as JSON, for things the forms don't cover.
+- **New item templates:** sword, mace, spear, trident, dagger, battle axe, pickaxe, axe, shovel, hoe, paxel, shears, bow, crossbow, throwing item, helmet, chestplate, leggings, boots, food, bowl meal, drink, material, fuel and a blank item. Tools, weapons and armor come in wooden/stone/iron/golden/diamond/netherite (or leather/chainmail for armor) or your own material. Each fills in durability, damage, mining speed and tier, enchantments, repair item, armor points, ammo and so on, plus a drawn starting texture. Armor also gets the worn texture and the attachable that shows it on the player. The mace's smash attack and the spear's lunge are made with a script (`scripts/addon_maker_items.js`), and the app turns scripts on for them.
 - **Texture painter:** pencil, eraser, fill, colour picker, palette, mirror, grid, undo and redo (Ctrl+Z / Ctrl+Y), png import, 16 / 32 / 64 pixel sizes, a guide for the entity skin layout.
 - **Files view:** every file in both packs with a code editor that colours JSON, JavaScript and `.mcfunction`, JSON checking and tidying, new files from templates, the painter for any png.
 - **Scripts:** turn on the Script API in Pack settings; the app adds the script module and a starter `scripts/main.js`.
@@ -62,6 +63,7 @@ The tests make add-ons in a temporary folder and check the manifests, every part
 - `src/import.rs`: opening .mcaddon / .mcpack / folders
 - `src/install.rs`: copying packs into Minecraft's development folders
 - `src/check.rs`: the problem checker
+- `src/templates.rs`: the New item templates, their stats and drawn textures
 - `src/editor.rs`: part editors and pack settings
 - `src/painter.rs`: the pixel painter
 - `src/files.rs`: the Files view

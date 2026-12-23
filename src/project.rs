@@ -188,7 +188,7 @@ impl AddonMeta {
         self.items.len() + self.blocks.len() + self.entities.len() + self.recipes.len()
     }
     /// Items and blocks share one id space in the game.
-    fn id_taken(&self, part: Part, id: &str, except: Option<&str>) -> bool {
+    pub fn id_taken(&self, part: Part, id: &str, except: Option<&str>) -> bool {
         let clash = |p: Part| self.part_ids(p).iter().any(|x| x == id && Some(x.as_str()) != except);
         match part {
             Part::Item | Part::Block => clash(Part::Item) || clash(Part::Block),
@@ -260,7 +260,13 @@ impl Addon {
     pub fn textures_of(&self, def: &PartDef) -> Vec<(String, PathBuf)> {
         let ns = &self.meta.namespace;
         match def {
-            PartDef::Item(x) => vec![("Texture".into(), self.rp_dir().join(format!("textures/items/{ns}_{}.png", x.id)))],
+            PartDef::Item(x) => {
+                let mut v = vec![("Texture".to_string(), self.rp_dir().join(format!("textures/items/{ns}_{}.png", x.id)))];
+                if !x.armor_slot.is_empty() {
+                    v.push(("Worn".into(), self.rp_dir().join(format!("textures/models/armor/{ns}_{}.png", x.id))));
+                }
+                v
+            }
             PartDef::Block(x) => {
                 let keys = x.texture_keys(ns);
                 let labels = if keys.len() == 3 { vec!["Sides", "Top", "Bottom"] } else { vec!["All sides"] };
@@ -654,7 +660,11 @@ impl Workspace {
                 }
             }
         }
+        let needs_scripts = matches!(&def, PartDef::Item(x) if !x.ability.is_empty());
         self.update(slug, |m| {
+            if needs_scripts {
+                m.scripts = true;
+            }
             let at = old_id.and_then(|o| m.index_of(part, o));
             if let Some(o) = old_id {
                 m.remove(part, o);
@@ -763,6 +773,7 @@ fn remove_part_files(addon: &Addon, part: Part, id: &str) {
     let mut files = vec![addon.bp_dir().join(part_bp_file(part, id))];
     match part {
         Part::Block => files.push(addon.bp_dir().join(format!("loot_tables/blocks/{id}.json"))),
+        Part::Item => files.push(addon.rp_dir().join(format!("attachables/{id}.json"))),
         Part::Entity => {
             files.push(addon.rp_dir().join(format!("entity/{id}.entity.json")));
             if addon.meta.entities.iter().any(|e| e.id == id && e.model != "custom") {
@@ -906,6 +917,79 @@ system.runInterval(() => {
 }, 20);
 "#;
 
+pub const ITEM_SCRIPT: &str = "addon_maker_items.js";
+
+/// Writes the script for item abilities (mace smash, spear lunge) next to the
+/// main script, and makes sure the main script loads it.
+fn write_item_scripts(addon: &Addon) -> Result<()> {
+    let m = &addon.meta;
+    let ns = &m.namespace;
+    let ids = |a: &str| -> Vec<String> { m.items.iter().filter(|i| i.ability == a).map(|i| format!("\"{ns}:{}\"", i.id)).collect() };
+    let (smash, lunge) = (ids("smash"), ids("lunge"));
+    let main = addon.bp_dir().join(&m.script_entry);
+    let file = main.parent().unwrap_or(&addon.bp_dir()).join(ITEM_SCRIPT);
+    if !m.scripts || (smash.is_empty() && lunge.is_empty() && !file.exists()) {
+        return Ok(());
+    }
+    let text = ITEM_SCRIPT_TEMPLATE.replace("SMASH_IDS", &smash.join(", ")).replace("LUNGE_IDS", &lunge.join(", "));
+    fs::create_dir_all(file.parent().unwrap()).map_err(io("create scripts"))?;
+    fs::write(&file, text).map_err(io("write item script"))?;
+    let line = format!("import \"./{ITEM_SCRIPT}\";");
+    let current = fs::read_to_string(&main).unwrap_or_default();
+    if !current.contains(ITEM_SCRIPT) {
+        fs::write(&main, format!("{line}\n{current}")).map_err(io("write script"))?;
+    }
+    Ok(())
+}
+
+const ITEM_SCRIPT_TEMPLATE: &str = r#"// Made by Addon Maker for the item abilities you picked. It is rewritten each
+// time you save an item, so put your own code in your main script instead.
+import { world, system, EquipmentSlot, EntityDamageCause } from "@minecraft/server";
+
+const SMASH = [SMASH_IDS];
+const LUNGE = [LUNGE_IDS];
+const lastLunge = new Map();
+
+function heldItem(player) {
+  try {
+    return player.getComponent("minecraft:equippable")?.getEquipment(EquipmentSlot.Mainhand);
+  } catch {
+    return undefined;
+  }
+}
+
+// Smash: hitting while falling does extra damage, more the faster you fall.
+world.afterEvents.entityHitEntity.subscribe((event) => {
+  const player = event.damagingEntity;
+  if (!SMASH.length || player?.typeId !== "minecraft:player") return;
+  const item = heldItem(player);
+  if (!item || !SMASH.includes(item.typeId)) return;
+  const speed = -player.getVelocity().y;
+  if (speed < 0.3) return;
+  const bonus = Math.min(40, Math.round(speed * 10));
+  system.run(() => {
+    try {
+      event.hitEntity.applyDamage(bonus, { cause: EntityDamageCause.entityAttack, damagingEntity: player });
+      // Like the vanilla mace, a smash saves you from the fall.
+      player.addEffect("slow_falling", 20, { showParticles: false });
+    } catch {}
+  });
+});
+
+// Lunge: using the item pushes you forward. Once a second at most.
+world.afterEvents.itemUse.subscribe((event) => {
+  const player = event.source;
+  if (!LUNGE.length || !LUNGE.includes(event.itemStack.typeId)) return;
+  const last = lastLunge.get(player.id) ?? -100;
+  if (system.currentTick - last < 20) return;
+  lastLunge.set(player.id, system.currentTick);
+  const dir = player.getViewDirection();
+  try {
+    player.applyKnockback({ x: dir.x * 2.2, z: dir.z * 2.2 }, 0.3);
+  } catch {}
+});
+"#;
+
 /// Writes every generated file of an add-on from its `addon.json` data.
 pub fn write_addon(addon: &Addon) -> Result<()> {
     let m = &addon.meta;
@@ -954,9 +1038,20 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
     for it in &m.items {
         write_json(&bp.join(part_bp_file(Part::Item, &it.id)), &content::item_json(ns, it)?)?;
         let key = format!("{ns}_{}", it.id);
-        write_png_if_missing(&rp.join(format!("textures/items/{key}.png")), || crate::art::item_placeholder_png(&it.id))?;
+        write_png_if_missing(&rp.join(format!("textures/items/{key}.png")), || crate::templates::icon(it).png())?;
         item_tex.insert(key.clone(), json!({ "textures": format!("textures/items/{key}") }));
+        let attachable = rp.join(format!("attachables/{}.json", it.id));
+        match content::armor_attachable_json(ns, it) {
+            Some(v) => {
+                write_json(&attachable, &v)?;
+                write_png_if_missing(&rp.join(format!("textures/models/armor/{key}.png")), || crate::templates::armor_layer(it).png())?;
+            }
+            None => {
+                let _ = fs::remove_file(&attachable);
+            }
+        }
     }
+    write_item_scripts(addon)?;
     merge_texture_list(
         &rp.join("textures/item_texture.json"),
         json!({ "resource_pack_name": m.name, "texture_name": "atlas.items" }),
@@ -1205,6 +1300,36 @@ pub(crate) mod tests {
         w.detach_part(&slug, Part::Item, "ruby").unwrap();
         assert!(a.bp_dir().join("items/ruby.json").exists(), "detached files stay");
         assert!(w.get(&slug).unwrap().meta.items.is_empty());
+    }
+
+    #[test]
+    fn templates_write_armor_and_ability_scripts() {
+        let (_d, mut w) = ws();
+        let slug = w.create_addon(&new("Gear")).unwrap();
+        let mut chest = crate::templates::build("chestplate", "diamond");
+        chest.id = "dia_chest".into();
+        w.save_part(&slug, None, PartDef::Item(chest)).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        assert!(a.rp_dir().join("attachables/dia_chest.json").exists());
+        assert!(a.rp_dir().join(format!("textures/models/armor/{}_dia_chest.png", a.meta.namespace)).exists());
+        assert!(!a.meta.scripts, "armor needs no script");
+
+        let mut mace = crate::templates::build("mace", "");
+        mace.id = "mace".into();
+        w.save_part(&slug, None, PartDef::Item(mace)).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        assert!(a.meta.scripts, "the smash ability turns scripts on");
+        let main = fs::read_to_string(a.bp_dir().join(&a.meta.script_entry)).unwrap();
+        assert!(main.starts_with("import \"./addon_maker_items.js\";"));
+        let items = fs::read_to_string(a.bp_dir().join("scripts/addon_maker_items.js")).unwrap();
+        assert!(items.contains(&format!("const SMASH = [\"{}:mace\"];", a.meta.namespace)));
+        // Saving again doesn't add a second import.
+        w.save_part(&slug, Some("mace"), PartDef::Item(a.meta.items[1].clone())).unwrap();
+        let main = fs::read_to_string(a.bp_dir().join(&a.meta.script_entry)).unwrap();
+        assert_eq!(main.matches("addon_maker_items.js").count(), 1);
+
+        w.remove_part(&slug, Part::Item, "dia_chest").unwrap();
+        assert!(!a.rp_dir().join("attachables/dia_chest.json").exists());
     }
 
     #[test]

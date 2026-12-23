@@ -88,6 +88,7 @@ enum Dialog {
     ConfirmDetach(String, Part, String),
     PickExport,
     PickFor(Option<Part>),
+    ItemTemplate(ItemPick),
     Exported(PathBuf),
     Issues(String, Vec<Issue>),
     Message(String, String),
@@ -109,6 +110,8 @@ enum Action {
     DetachNow(String, Part, String),
     Add(Part),
     AddTo(String, Part),
+    /// Open a new item made from a template.
+    AddItem(String, Box<ItemDef>),
     Edit(String, Part, String),
     Pack(String),
     Files(String),
@@ -121,6 +124,18 @@ enum Action {
     Tab(Tab),
     /// Do the action even if an editor has unsaved changes.
     Force(Box<Action>),
+}
+
+struct ItemPick {
+    slug: String,
+    key: String,
+    tier: String,
+}
+
+impl ItemPick {
+    fn new(slug: String) -> Self {
+        Self { slug, key: "sword".into(), tier: "iron".into() }
+    }
 }
 
 struct Toast {
@@ -142,7 +157,9 @@ pub struct AddonMakerApp {
     config: Config,
     tab: Tab,
     view: View,
-    sidebar_wide: bool,
+    /// None follows the window width.
+    sidebar_wide: Option<bool>,
+    template_tex: HashMap<String, TextureHandle>,
     search: String,
     grid: bool,
     sort: Sort,
@@ -248,7 +265,8 @@ impl AddonMakerApp {
             config,
             tab: Tab::Creator,
             view: View::Home,
-            sidebar_wide: true,
+            sidebar_wide: None,
+            template_tex: HashMap::new(),
             search: String::new(),
             grid: true,
             sort: Sort::Newest,
@@ -348,7 +366,9 @@ impl AddonMakerApp {
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         for a in actions {
             // Leaving an editor with unsaved changes asks first.
-            let leaves = matches!(a, Action::Home | Action::Tab(_) | Action::Edit(..) | Action::Pack(_) | Action::Files(_) | Action::AddTo(..) | Action::Add(_));
+            // Picking an item template happens first; leaving is asked when the item opens.
+            let leaves = matches!(a, Action::Home | Action::Tab(_) | Action::Edit(..) | Action::Pack(_) | Action::Files(_) | Action::AddItem(..))
+                || matches!(a, Action::AddTo(_, p) | Action::Add(p) if p != Part::Item);
             if leaves && self.unsaved() {
                 self.dialog = Dialog::Leave(Box::new(a));
                 continue;
@@ -415,6 +435,28 @@ impl AddonMakerApp {
                     if self.report(ctx, r, "Its files are yours to edit now") {
                         self.view = View::Files(FilesView::new(&slug));
                     }
+                }
+                Action::Add(Part::Item) | Action::AddTo(_, Part::Item) if target.is_some() || matches!(a, Action::AddTo(..)) => {
+                    let slug = match a {
+                        Action::AddTo(s, _) => s,
+                        _ => target.unwrap(),
+                    };
+                    self.dialog = Dialog::ItemTemplate(ItemPick::new(slug));
+                }
+                Action::AddItem(slug, def) => {
+                    let mut def = *def;
+                    // A free id from the name: iron_sword, then iron_sword_2 and so on.
+                    if let Some(a) = ws.get(&slug) {
+                        let base = identifier(&def.display_name);
+                        let mut id = base.clone();
+                        let mut n = 2;
+                        while !base.is_empty() && a.meta.id_taken(Part::Item, &id, None) {
+                            id = format!("{base}_{n}");
+                            n += 1;
+                        }
+                        def.id = id;
+                    }
+                    self.open_editor(&slug, PartDef::Item(def), true);
                 }
                 Action::Add(part) => match target {
                     Some(s) => self.open_editor(&s, new_def(part), true),
@@ -504,6 +546,24 @@ impl AddonMakerApp {
         }
     }
 
+    fn sidebar_is_wide(&self, ctx: &egui::Context) -> bool {
+        self.sidebar_wide.unwrap_or_else(|| ctx.content_rect().width() >= 1180.0)
+    }
+
+    /// A template's picture in the tier colours, made once and kept.
+    fn template_icon(&mut self, ctx: &egui::Context, key: &str, tier: &str) -> TextureId {
+        let name = format!("tpl/{key}/{tier}");
+        if let Some(t) = self.template_tex.get(&name) {
+            return t.id();
+        }
+        let mut def = crate::templates::build(key, tier);
+        def.id = key.into();
+        let t = load(ctx, &name, &crate::templates::icon(&def));
+        let id = t.id();
+        self.template_tex.insert(name, t);
+        id
+    }
+
     fn new_addon_dialog(&self) -> Dialog {
         Dialog::NewAddon(NewAddon { author: self.config.author.clone(), folder: self.folder.clone(), ..Default::default() })
     }
@@ -511,7 +571,7 @@ impl AddonMakerApp {
     // ---------------------------------------------------------------- sidebar
 
     fn sidebar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let wide = self.sidebar_wide;
+        let wide = self.sidebar_is_wide(ui.ctx());
         let w = if wide { 228.0 } else { 76.0 };
         egui::Panel::left("sidebar")
             .exact_size(w)
@@ -732,7 +792,7 @@ impl AddonMakerApp {
         ui.horizontal(|ui| {
             ui.set_height(46.0);
             if icon_button(ui, Icon::Menu, 40.0, false, false, "Show or hide the menu").clicked() {
-                self.sidebar_wide = !self.sidebar_wide;
+                self.sidebar_wide = Some(!self.sidebar_is_wide(ui.ctx()));
             }
             if let Some((addon, label)) = &crumb {
                 if icon_button(ui, Icon::Back, 34.0, false, false, "Back to all add-ons").clicked() {
@@ -801,8 +861,13 @@ impl AddonMakerApp {
             }
         });
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            for (part, icon) in [(Part::Item, Icon::Gear), (Part::Block, Icon::Grid), (Part::Entity, Icon::Pencil), (Part::Recipe, Icon::List)] {
+        // Wraps onto a second line when the window is narrow.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            if button(ui, Look::Filled, Some(Icon::Plus), "New item", 120.0, 38.0).on_hover_text("Add an item to the selected add-on, starting from a template like a sword, mace or spear").clicked() {
+                actions.push(Action::Add(Part::Item));
+            }
+            for (part, icon) in [(Part::Block, Icon::Grid), (Part::Entity, Icon::Pencil), (Part::Recipe, Icon::List)] {
                 if button(ui, Look::Outline, Some(icon), part.name(), 96.0, 38.0).on_hover_text(format!("Add a new {} to the selected add-on", part.name().to_lowercase())).clicked() {
                     actions.push(Action::Add(part));
                 }
@@ -810,11 +875,9 @@ impl AddonMakerApp {
             if button(ui, Look::Outline, Some(Icon::FolderPlus), "Folder", 104.0, 38.0).on_hover_text("Make a folder to group add-ons").clicked() {
                 actions.push(Action::Dialog(Dialog::NewFolder(String::new())));
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, Look::Ghost, None, "Tick Json", 104.0, 38.0).on_hover_text("Functions that run every game tick").clicked() {
-                    actions.push(Action::Tick);
-                }
-            });
+            if button(ui, Look::Ghost, Some(Icon::Clock), "Tick Json", 116.0, 38.0).on_hover_text("Functions that run every game tick").clicked() {
+                actions.push(Action::Tick);
+            }
         });
         ui.add_space(16.0);
 
@@ -1188,6 +1251,7 @@ impl AddonMakerApp {
                 }
                 EditorAction::Save => {
                     let Some(ws) = self.ws.as_mut() else { return };
+                    let had_scripts = addon.meta.scripts;
                     match ws.save_part(&slug, ed.old_id.as_deref(), ed.draft.clone()) {
                         Ok(new_id) => {
                             let saved = ws.get(&slug).cloned();
@@ -1214,7 +1278,11 @@ impl AddonMakerApp {
                                 ed.id_edited = true;
                                 ed.error = tex_error.map(|e| format!("Saved, but a texture couldn't be written: {e}"));
                                 self.issue_counts.remove(&slug);
-                                self.toast(ctx, "Saved", false);
+                                if !had_scripts && a.meta.scripts {
+                                    self.toast(ctx, "Saved. Scripts are now on for this add-on, for the item's ability.", false);
+                                } else {
+                                    self.toast(ctx, "Saved", false);
+                                }
                             }
                         }
                         Err(e) => ed.error = Some(e),
@@ -1464,6 +1532,70 @@ impl AddonMakerApp {
                     }
                     Some(false) => keep = false,
                     None => {}
+                }
+            }
+            Dialog::ItemTemplate(pick) => {
+                use crate::templates::{tiers_of, GROUPS, TEMPLATES};
+                let icons: Vec<TextureId> = TEMPLATES.iter().map(|t| {
+                    let tier = if tiers_of(t).iter().any(|x| x.key == pick.tier) { pick.tier.clone() } else { "iron".into() };
+                    self.template_icon(ctx, t.key, &tier)
+                }).collect();
+                let screen = ctx.content_rect();
+                let width = (screen.width() - 80.0).clamp(420.0, 720.0);
+                let list_h = (screen.height() - 330.0).clamp(160.0, 430.0);
+                let mut create = false;
+                let title = format!("New item for {}", name_of(&pick.slug));
+                let resp = modal_w(ctx, "item_template", &title, width, |ui| {
+                    ui.label(RichText::new("Pick a template. It fills in the settings and a starting texture, and you can change everything after.").size(12.5).color(MUTED));
+                    ui.add_space(6.0);
+                    ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                        for g in GROUPS {
+                            ui.label(RichText::new(g).size(12.5).strong().color(MUTED));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                for (t, tex) in TEMPLATES.iter().zip(&icons).filter(|(t, _)| t.group == g) {
+                                    let r = template_tile(ui, t.name, *tex, pick.key == t.key).on_hover_text(t.about);
+                                    if r.clicked() {
+                                        pick.key = t.key.into();
+                                    }
+                                    if r.double_clicked() {
+                                        create = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                    });
+                    ui.separator();
+                    if let Some(t) = crate::templates::find(&pick.key) {
+                        heading(ui, t.name, 16.0);
+                        ui.label(RichText::new(t.about).size(13.0).color(Color32::from_gray(210)));
+                        let tiers = tiers_of(t);
+                        if !tiers.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Material").color(MUTED));
+                                for tr in tiers {
+                                    let on = pick.tier == tr.key || (!tiers.iter().any(|x| x.key == pick.tier) && tr.key == "iron");
+                                    let label = if tr.key == "custom" { "Your own" } else { tr.name };
+                                    if ui.selectable_label(on, label).on_hover_text(if tr.key == "custom" { "Strong stats and a red texture for your own material. Set what repairs it in the editor." } else { "" }).clicked() {
+                                        pick.tier = tr.key.into();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    dialog_buttons(ui, "Create")
+                });
+                if create || resp == Some(true) || (resp.is_none() && enter) {
+                    let mut def = crate::templates::build(&pick.key, &pick.tier);
+                    if crate::templates::tiers_of(crate::templates::find(&pick.key).unwrap()).iter().all(|t| t.key != pick.tier) {
+                        def = crate::templates::build(&pick.key, "iron");
+                    }
+                    actions.push(Action::AddItem(pick.slug.clone(), Box::new(def)));
+                    keep = false;
+                } else if resp == Some(false) {
+                    keep = false;
                 }
             }
             Dialog::PickExport | Dialog::PickFor(_) => {
@@ -1734,15 +1866,35 @@ fn row_frame() -> Frame {
 
 /// Shows a dialog box. The closure returns Some(true) to confirm, Some(false) to cancel.
 fn modal(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui) -> Option<bool>) -> Option<bool> {
+    modal_w(ctx, id, title, 460.0, body)
+}
+
+fn modal_w(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> Option<bool>) -> Option<bool> {
     egui::Modal::new(Id::unique(id))
         .frame(Frame::NONE.fill(SURFACE).corner_radius(16).inner_margin(Margin::same(22)).stroke(Stroke::new(1.0, BORDER)))
         .show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(width);
             heading(ui, title, 18.0);
             ui.add_space(10.0);
             body(ui)
         })
         .inner
+}
+
+/// One template in the New item dialog: its picture and name.
+fn template_tile(ui: &mut Ui, name: &str, tex: TextureId, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 88.0), Sense::click());
+    let fill = if selected { Color32::from_rgb(58, 42, 22) } else if resp.hovered() { SURFACE2 } else { Color32::from_gray(30) };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    let stroke = if selected { Stroke::new(2.0, ORANGE) } else { Stroke::new(1.0, Color32::from_gray(52)) };
+    ui.painter().rect_stroke(rect, 10.0, stroke, StrokeKind::Inside);
+    let img = Rect::from_center_size(pos2(rect.center().x, rect.top() + 30.0), vec2(40.0, 40.0));
+    egui::Image::new((tex, vec2(40.0, 40.0))).paint_at(ui, img);
+    fit_text(ui.painter(), pos2(rect.center().x, rect.bottom() - 16.0), egui::Align2::CENTER_CENTER, name, FontId::proportional(13.0), Color32::from_gray(225), rect.width() - 10.0);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 fn confirm(ctx: &egui::Context, id: &str, title: &str, text: &str, ok: &str) -> Option<bool> {
