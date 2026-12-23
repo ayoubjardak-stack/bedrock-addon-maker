@@ -44,7 +44,8 @@ fn placeholder(def: &PartDef, label: &str) -> art::Pixels {
     match def {
         PartDef::Item(x) if label == "Worn" => templates::armor_layer(x),
         PartDef::Item(x) => templates::icon(x),
-        PartDef::Block(x) => art::block_placeholder(&format!("{}{}", x.id, label)),
+        PartDef::Block(x) if x.look.is_empty() => art::block_placeholder(&format!("{}{}", x.id, label)),
+        PartDef::Block(x) => crate::picker::block_face(&x.look, &x.id, label),
         PartDef::Entity(x) => art::entity_placeholder(&x.egg_base, &x.egg_spots),
         PartDef::Recipe(_) => art::Pixels::new(16, 16),
     }
@@ -342,6 +343,256 @@ impl PartEditor {
         }
     }
 
+    /// The item editor, laid out as cards like the phone app's Create Weapon screen.
+    fn item_form(&mut self, ui: &mut Ui, ns: &str, own: &[String]) {
+        let PartDef::Item(peek) = &self.draft else { return };
+        if peek.uses_script() {
+            egui::Frame::NONE.fill(Color32::from_rgb(22, 26, 58)).corner_radius(14).stroke(egui::Stroke::new(1.0, Color32::from_rgb(52, 60, 140))).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Note").size(15.0).strong().color(Color32::from_rgb(120, 130, 255)));
+                ui.label(RichText::new("• This item uses a script, so scripts are turned on for the add-on when you save. Keep the Script API module in the exported add-on.").color(TEXT));
+                ui.label(RichText::new("• If the effect doesn't work in game, check that your world allows scripts (Beta APIs aren't needed).").color(TEXT));
+            });
+            ui.add_space(10.0);
+        }
+        if let Some(tp) = templates::find(&peek.template) {
+            let tier = templates::tiers_of(tp).iter().find(|t| t.key == peek.tier).map(|t| format!("{} ", t.name)).unwrap_or_default();
+            ui.label(RichText::new(format!("Started from the {tier}{} template. Change anything below.", tp.name.to_lowercase())).size(12.5).color(MUTED));
+            ui.add_space(4.0);
+        }
+
+        // General: name, id and the /give command.
+        let full = {
+            let PartDef::Item(x) = &self.draft else { return };
+            let id = if x.id.trim().is_empty() { identifier(&x.display_name) } else { identifier(&x.id) };
+            format!("{ns}:{}", if id.is_empty() { "your_id".into() } else { id })
+        };
+        card(ui, "General", "", None, |ui| {
+            self.name_id(ui, ns, "Ruby Sword");
+            card_row(ui, "Command", |ui| {
+                let cmd = format!("/give @s {full}");
+                ui.label(RichText::new(&cmd).font(FontId::monospace(13.5)).color(ORANGE));
+                if ui.small_button("Copy").on_hover_text("Copy the command, then paste it in Minecraft's chat").clicked() {
+                    ui.ctx().copy_text(cmd);
+                }
+            });
+            let PartDef::Item(x) = &mut self.draft else { return };
+            card_row(ui, "Category", |ui| category(ui, "icat", &mut x.category, &["items", "equipment", "construction", "nature"]));
+            card_row(ui, "Group", |ui| choice(ui, "igroup", &mut x.group, &content::ITEM_GROUPS));
+            card_row(ui, "Max stack", |ui| {
+                if x.durability > 0 {
+                    ui.label(RichText::new("1, because it has durability").color(MUTED));
+                } else {
+                    stepper(ui, &mut x.max_stack, 1.0, 1.0, 64.0);
+                }
+            });
+        });
+        let PartDef::Item(x) = &mut self.draft else { return };
+
+        // Simple on/off cards.
+        let flag = |ui: &mut Ui, title: &str, tip: &str, v: &mut bool| {
+            card(ui, title, tip, Some(v), |_| {});
+        };
+
+        let mut on = !x.hit_effect.is_empty();
+        if card(ui, "Effects", "Gives an effect to the mob or player you hit. Uses a script.", Some(&mut on), |ui| {
+            card_row(ui, "Effect", |ui| choice(ui, "hit_eff", &mut x.hit_effect, &content::EFFECTS));
+            card_row(ui, "Seconds", |ui| { stepper(ui, &mut x.hit_seconds, 1.0, 1.0, 600.0); });
+            card_row(ui, "Level", |ui| { stepper(ui, &mut x.hit_level, 1.0, 1.0, 10.0); });
+        }) {
+            x.hit_effect = if on { "poison".into() } else { String::new() };
+        }
+
+        let mut on = x.durability > 0;
+        if card(ui, "Durability", "How many uses before it breaks.", Some(&mut on), |ui| {
+            card_row(ui, "Durability", |ui| { stepper(ui, &mut x.durability, 10.0, 1.0, 10000.0); });
+        }) {
+            x.durability = if on { 250 } else { 0 };
+        }
+
+        flag(ui, "Hand equipped", "Held like a tool or sword.", &mut x.hand_equipped);
+
+        let mut on = !x.tool.is_empty();
+        if card(ui, "Tool", "Mines some blocks faster.", Some(&mut on), |ui| {
+            card_row(ui, "Mines", |ui| {
+                choice(ui, "tool", &mut x.tool, &[("pickaxe", "Stone and ores (pickaxe)"), ("axe", "Wood (axe)"), ("shovel", "Dirt and sand (shovel)"), ("hoe", "Crops and leaves (hoe)"), ("paxel", "Pickaxe, axe and shovel"), ("sword", "Webs (sword)"), ("shears", "Webs, leaves, wool (shears)")]);
+            });
+            if x.tool != "sword" && x.tool != "shears" {
+                card_row(ui, "Mining speed", |ui| { stepper(ui, &mut x.dig_speed, 0.5, 1.0, 50.0); });
+                card_row(ui, "Mining tier", |ui| {
+                    choice(ui, "tier", &mut x.tier, &[("", "None"), ("wood", "Wood"), ("stone", "Stone"), ("iron", "Iron"), ("gold", "Gold"), ("diamond", "Diamond"), ("netherite", "Netherite"), ("custom", "Netherite (custom material)")]);
+                });
+            }
+        }) {
+            x.tool = if on { "pickaxe".into() } else { String::new() };
+        }
+
+        let mut on = !x.use_effect.is_empty();
+        if card(ui, "On use", "Gives you an effect when you use the item. Uses a script.", Some(&mut on), |ui| {
+            card_row(ui, "Effect", |ui| choice(ui, "use_eff", &mut x.use_effect, &content::EFFECTS));
+            card_row(ui, "Seconds", |ui| { stepper(ui, &mut x.use_seconds, 1.0, 1.0, 600.0); });
+            card_row(ui, "Level", |ui| { stepper(ui, &mut x.use_level, 1.0, 1.0, 10.0); });
+        }) {
+            x.use_effect = if on { "speed".into() } else { String::new() };
+        }
+
+        let mut on = !x.repair_item.is_empty();
+        if card(ui, "Repairable items", "The item that repairs it in an anvil.", Some(&mut on), |ui| {
+            card_row(ui, "Repaired with", |ui| item_field(ui, "repair", &mut x.repair_item, own));
+        }) {
+            x.repair_item = if on { "minecraft:iron_ingot".into() } else { String::new() };
+        }
+
+        let mut on = !x.ability.is_empty();
+        if card(ui, "Special attack", "A mace smash or a spear lunge. Uses a script.", Some(&mut on), |ui| {
+            card_row(ui, "Attack", |ui| choice(ui, "ability", &mut x.ability, &[("smash", "Smash when falling (mace)"), ("lunge", "Lunge forward when used (spear)")]));
+        }) {
+            x.ability = if on { "smash".into() } else { String::new() };
+        }
+
+        let mut on = !x.block_placer.is_empty();
+        if card(ui, "Block placer", "Using the item places this block.", Some(&mut on), |ui| {
+            card_row(ui, "Block", |ui| item_field(ui, "bplace", &mut x.block_placer, own));
+        }) {
+            x.block_placer = if on { "minecraft:stone".into() } else { String::new() };
+        }
+
+        let mut on = !x.entity_placer.is_empty();
+        if card(ui, "Entity placer", "Using the item spawns this mob, like a spawn egg.", Some(&mut on), |ui| {
+            card_row(ui, "Entity", |ui| {
+                ui.add(TextEdit::singleline(&mut x.entity_placer).hint_text("minecraft:pig or your mob's id").desired_width(220.0));
+            });
+        }) {
+            x.entity_placer = if on { "minecraft:pig".into() } else { String::new() };
+        }
+
+        let mut on = x.cooldown > 0.0;
+        if card(ui, "Cooldown", "Seconds before it can be used again.", Some(&mut on), |ui| {
+            card_row(ui, "Cooldown", |ui| { stepper(ui, &mut x.cooldown, 0.1, 0.1, 60.0); });
+        }) {
+            x.cooldown = if on { 0.5 } else { 0.0 };
+        }
+
+        flag(ui, "Glint", "The enchanted shine.", &mut x.glint);
+        let mut can_destroy = !x.weapon;
+        if card(ui, "Can destroy in creative", "Turn off for weapons, so a creative hit doesn't break blocks.", Some(&mut can_destroy), |_| {}) {
+            x.weapon = !can_destroy;
+        }
+
+        let mut on = x.damage > 0;
+        if card(ui, "Damage", "Attack damage.", Some(&mut on), |ui| {
+            card_row(ui, "Damage", |ui| { stepper(ui, &mut x.damage, 1.0, 1.0, 200.0); });
+        }) {
+            x.damage = if on { 4 } else { 0 };
+        }
+
+        let mut on = !x.enchant_slot.is_empty();
+        if card(ui, "Enchantable", "Which enchantments it takes, and how good they are.", Some(&mut on), |ui| {
+            card_row(ui, "Slot", |ui| {
+                choice(ui, "ench", &mut x.enchant_slot, &[("sword", "Sword"), ("axe", "Axe"), ("pickaxe", "Pickaxe"), ("shovel", "Shovel"), ("hoe", "Hoe"), ("bow", "Bow"), ("crossbow", "Crossbow"), ("shears", "Shears"), ("fishing_rod", "Fishing rod"), ("armor_head", "Helmet"), ("armor_torso", "Chestplate"), ("armor_legs", "Leggings"), ("armor_feet", "Boots"), ("all", "All")]);
+            });
+            card_row(ui, "Value", |ui| { stepper(ui, &mut x.enchant_value, 1.0, 1.0, 50.0); });
+        }) {
+            x.enchant_slot = if on { "sword".into() } else { String::new() };
+        }
+
+        let mut on = !x.armor_slot.is_empty();
+        if card(ui, "Armor", "Worn as armor. The Worn texture on the right is how it looks on the player.", Some(&mut on), |ui| {
+            card_row(ui, "Worn on", |ui| choice(ui, "armor", &mut x.armor_slot, &[("head", "Head"), ("chest", "Body"), ("legs", "Legs"), ("feet", "Feet")]));
+            card_row(ui, "Armor points", |ui| { stepper(ui, &mut x.protection, 1.0, 0.0, 20.0); });
+        }) {
+            if on {
+                x.armor_slot = "chest".into();
+                x.protection = 5;
+            } else {
+                x.armor_slot = String::new();
+            }
+        }
+
+        let mut on = !x.shooter.is_empty();
+        if card(ui, "Shooter", "Shoots arrows like a bow or crossbow.", Some(&mut on), |ui| {
+            card_row(ui, "Shoots like", |ui| choice(ui, "shoot", &mut x.shooter, &[("bow", "A bow"), ("crossbow", "A crossbow")]));
+            card_row(ui, "Ammo", |ui| item_field(ui, "ammo", &mut x.ammo, own));
+        }) {
+            x.shooter = if on { "bow".into() } else { String::new() };
+        }
+
+        let mut on = !x.throws.is_empty();
+        if card(ui, "Throwable", "Thrown when used, like a snowball.", Some(&mut on), |ui| {
+            card_row(ui, "Throws", |ui| {
+                choice(ui, "throws", &mut x.throws, &[("minecraft:snowball", "Snowball"), ("minecraft:egg", "Egg"), ("minecraft:ender_pearl", "Ender pearl"), ("minecraft:xp_bottle", "Bottle o' enchanting"), ("minecraft:wind_charge_projectile", "Wind charge")]);
+            });
+        }) {
+            x.throws = if on { "minecraft:snowball".into() } else { String::new() };
+        }
+
+        if card(ui, "Food", "Eaten or drunk to fill hunger.", Some(&mut x.food), |ui| {
+            card_row(ui, "Drunk, not eaten", |ui| { switch(ui, &mut x.drink); });
+            card_row(ui, "Hunger points", |ui| { stepper(ui, &mut x.nutrition, 1.0, 0.0, 20.0); });
+            card_row(ui, "Saturation", |ui| { stepper(ui, &mut x.saturation, 0.1, 0.0, 2.0); });
+            card_row(ui, "Eat when full", |ui| { switch(ui, &mut x.can_always_eat); });
+            card_row(ui, "Leaves behind", |ui| item_field(ui, "leaves", &mut x.leaves_item, own));
+        }) {}
+
+        let mut on = x.fuel > 0.0;
+        if card(ui, "Fuel", "Burns in a furnace.", Some(&mut on), |ui| {
+            card_row(ui, "Burn seconds", |ui| { stepper(ui, &mut x.fuel, 5.0, 1.0, 1000.0); });
+        }) {
+            x.fuel = if on { 80.0 } else { 0.0 };
+        }
+
+        flag(ui, "Fire resistant", "Doesn't burn in lava or fire, like netherite.", &mut x.fire_resistant);
+
+        let mut on = !x.rarity.is_empty();
+        if card(ui, "Rarity", "The colour of its name.", Some(&mut on), |ui| {
+            card_row(ui, "Rarity", |ui| choice(ui, "rarity", &mut x.rarity, &[("common", "Common (white)"), ("uncommon", "Uncommon (yellow)"), ("rare", "Rare (aqua)"), ("epic", "Epic (purple)")]));
+        }) {
+            x.rarity = if on { "rare".into() } else { String::new() };
+        }
+
+        flag(ui, "Allow off hand", "Can be held in the off hand.", &mut x.allow_off_hand);
+
+        card(ui, "Tags", "Item tags. The form adds the usual ones by itself.", None, |ui| {
+            let mut remove = None;
+            ui.horizontal_wrapped(|ui| {
+                for (i, t) in x.tags.iter().enumerate() {
+                    if ui.button(format!("{t}  ✕")).on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = remove {
+                x.tags.remove(i);
+            }
+            let id = ui.make_persistent_id("new_tag");
+            let mut text: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                ui.add(TextEdit::singleline(&mut text).hint_text("minecraft:is_sword").desired_width(220.0));
+                if button(ui, Look::Outline, Some(Icon::Plus), "Add tag", 0.0, 30.0).clicked() && !text.trim().is_empty() {
+                    x.tags.push(text.trim().to_string());
+                    text.clear();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, text));
+        });
+
+        if card(ui, "Crafting", "A crafting table recipe that makes this item.", Some(&mut x.craft), |ui| {
+            card_row(ui, "Count", |ui| { stepper(ui, &mut x.craft_count, 1.0, 1.0, 64.0); });
+            ui.vertical_centered(|ui| ui.label(RichText::new("CRAFTING - RECIPE").strong().color(TEXT)));
+            x.craft_grid.resize(9, String::new());
+            egui::Grid::new("craft_grid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                for row in 0..3 {
+                    for col in 0..3 {
+                        item_field(ui, &format!("craft{row}{col}"), &mut x.craft_grid[row * 3 + col], own);
+                    }
+                    ui.end_row();
+                }
+            });
+        }) {}
+
+        extra(ui, &mut x.extra, &mut self.error);
+    }
+
     fn form(&mut self, ui: &mut Ui, addon: &Addon, ns: &str, own: &[String]) {
         let part = self.draft.part();
         let hint = match part {
@@ -350,110 +601,16 @@ impl PartEditor {
             Part::Entity => "Ruby Golem",
             Part::Recipe => "",
         };
+        if part == Part::Item {
+            self.item_form(ui, ns, own);
+            return;
+        }
         if part != Part::Recipe {
             section(ui, "Basics");
             self.name_id(ui, ns, hint);
         }
         match &mut self.draft {
-            PartDef::Item(x) => {
-                field_row(ui, "Creative tab", |ui| category(ui, "icat", &mut x.category, &["items", "equipment", "construction", "nature"]));
-                field_row(ui, "Max stack", |ui| {
-                    ui.add_enabled(x.durability == 0, egui::DragValue::new(&mut x.max_stack).range(1..=64));
-                    if x.durability > 0 {
-                        ui.label(RichText::new("1, because it has durability").size(12.0).color(MUTED));
-                    }
-                });
-                ui.checkbox(&mut x.hand_equipped, "Held like a tool or sword");
-                ui.checkbox(&mut x.glint, "Enchanted shine");
-                ui.checkbox(&mut x.allow_off_hand, "Can be held in the off hand");
-                if let Some(tp) = templates::find(&x.template) {
-                    let tier = templates::tiers_of(tp).iter().find(|t| t.key == x.tier).map(|t| format!("{} ", t.name)).unwrap_or_default();
-                    ui.label(RichText::new(format!("Started from the {tier}{} template. Change anything below.", tp.name.to_lowercase())).size(12.5).color(MUTED));
-                }
-                section(ui, "Tool and weapon");
-                field_row(ui, "Durability", |ui| {
-                    ui.add(egui::DragValue::new(&mut x.durability).range(0..=10000));
-                    ui.label(RichText::new("0 = never breaks").size(12.0).color(MUTED));
-                });
-                field_row(ui, "Attack damage", |ui| {
-                    ui.add(egui::DragValue::new(&mut x.damage).range(0..=200));
-                });
-                ui.checkbox(&mut x.weapon, "Melee weapon (can't break blocks in creative)");
-                field_row(ui, "Mines faster", |ui| {
-                    choice(ui, "tool", &mut x.tool, &[("", "Nothing"), ("pickaxe", "Stone and ores (pickaxe)"), ("axe", "Wood (axe)"), ("shovel", "Dirt and sand (shovel)"), ("hoe", "Crops and leaves (hoe)"), ("paxel", "Pickaxe, axe and shovel"), ("sword", "Webs (sword)"), ("shears", "Webs, leaves, wool (shears)")]);
-                });
-                if !x.tool.is_empty() && x.tool != "sword" && x.tool != "shears" {
-                    field_row(ui, "Mining speed", |ui| {
-                        ui.add(egui::DragValue::new(&mut x.dig_speed).range(1.0..=50.0).speed(0.2).max_decimals(1));
-                        ui.label(RichText::new("iron is 6, diamond 8").size(12.0).color(MUTED));
-                    });
-                    field_row(ui, "Mining tier", |ui| {
-                        choice(ui, "tier", &mut x.tier, &[("", "None"), ("wood", "Wood"), ("stone", "Stone"), ("iron", "Iron"), ("gold", "Gold"), ("diamond", "Diamond"), ("netherite", "Netherite"), ("custom", "Netherite (custom material)")]);
-                    });
-                }
-                field_row(ui, "Ability", |ui| {
-                    choice(ui, "ability", &mut x.ability, &[("", "None"), ("smash", "Smash when falling (mace)"), ("lunge", "Lunge forward when used (spear)")]);
-                });
-                if !x.ability.is_empty() {
-                    ui.label(RichText::new("Abilities use a script. Scripts are turned on for this add-on when you save.").size(12.0).color(MUTED));
-                }
-                section(ui, "Enchanting and repair");
-                field_row(ui, "Enchantments", |ui| {
-                    choice(ui, "ench", &mut x.enchant_slot, &[("", "None"), ("sword", "Sword"), ("axe", "Axe"), ("pickaxe", "Pickaxe"), ("shovel", "Shovel"), ("hoe", "Hoe"), ("bow", "Bow"), ("crossbow", "Crossbow"), ("shears", "Shears"), ("fishing_rod", "Fishing rod"), ("armor_head", "Helmet"), ("armor_torso", "Chestplate"), ("armor_legs", "Leggings"), ("armor_feet", "Boots"), ("all", "All")]);
-                });
-                if !x.enchant_slot.is_empty() {
-                    field_row(ui, "Enchantability", |ui| {
-                        ui.add(egui::DragValue::new(&mut x.enchant_value).range(1..=50));
-                        ui.label(RichText::new("higher gets better enchantments").size(12.0).color(MUTED));
-                    });
-                }
-                if x.durability > 0 {
-                    field_row(ui, "Repaired with", |ui| item_field(ui, "repair", &mut x.repair_item, own));
-                }
-                section(ui, "Armor");
-                field_row(ui, "Worn on", |ui| {
-                    choice(ui, "armor", &mut x.armor_slot, &[("", "Not armor"), ("head", "Head"), ("chest", "Body"), ("legs", "Legs"), ("feet", "Feet")]);
-                });
-                if !x.armor_slot.is_empty() {
-                    field_row(ui, "Armor points", |ui| {
-                        ui.add(egui::DragValue::new(&mut x.protection).range(0..=20));
-                    });
-                    ui.label(RichText::new("The Worn texture on the right is how it looks on the player.").size(12.0).color(MUTED));
-                }
-                section(ui, "Shooting and throwing");
-                field_row(ui, "Shoots", |ui| {
-                    choice(ui, "shoot", &mut x.shooter, &[("", "Nothing"), ("bow", "Like a bow"), ("crossbow", "Like a crossbow")]);
-                });
-                if !x.shooter.is_empty() {
-                    field_row(ui, "Ammo", |ui| item_field(ui, "ammo", &mut x.ammo, own));
-                }
-                field_row(ui, "Throws", |ui| {
-                    ui.add(TextEdit::singleline(&mut x.throws).hint_text("entity id, like minecraft:snowball").desired_width(220.0));
-                });
-                field_row(ui, "Cooldown", |ui| {
-                    ui.add(egui::DragValue::new(&mut x.cooldown).range(0.0..=60.0).speed(0.1).max_decimals(1).suffix(" s"));
-                    ui.label(RichText::new("0 = none").size(12.0).color(MUTED));
-                });
-                section(ui, "Food");
-                ui.checkbox(&mut x.food, "You can eat or drink it");
-                if x.food {
-                    ui.checkbox(&mut x.drink, "Drunk, not eaten");
-                    field_row(ui, "Hunger points", |ui| {
-                        ui.add(egui::DragValue::new(&mut x.nutrition).range(0..=20));
-                    });
-                    field_row(ui, "Saturation", |ui| {
-                        ui.add(egui::Slider::new(&mut x.saturation, 0.0..=2.0).max_decimals(1));
-                    });
-                    ui.checkbox(&mut x.can_always_eat, "Can eat even when full");
-                    field_row(ui, "Leaves behind", |ui| item_field(ui, "leaves", &mut x.leaves_item, own));
-                }
-                section(ui, "Fuel");
-                field_row(ui, "Burn seconds", |ui| {
-                    ui.add(egui::DragValue::new(&mut x.fuel).range(0.0..=1000.0).speed(0.5));
-                    ui.label(RichText::new("0 = not a fuel").size(12.0).color(MUTED));
-                });
-                extra(ui, &mut x.extra, &mut self.error);
-            }
+            PartDef::Item(_) => {}
             PartDef::Block(x) => {
                 field_row(ui, "Creative tab", |ui| category(ui, "bcat", &mut x.category, &["construction", "nature", "equipment", "items"]));
                 section(ui, "Breaking");
@@ -744,10 +901,13 @@ fn tab(ui: &mut Ui, label: &str, active: bool) -> bool {
     button(ui, if active { Look::Outline } else { Look::Ghost }, None, label, 0.0, 32.0).clicked()
 }
 
+/// A brown section header, like the cards of the phone app.
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(12.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.5).color(ORANGE).strong());
-    ui.add_space(2.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 12.0, CARD_HEAD);
+    ui.painter().text(r.left_center() + vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, title, FontId::monospace(15.0), TEXT);
+    ui.add_space(6.0);
 }
 
 pub fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {

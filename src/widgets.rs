@@ -541,3 +541,108 @@ pub fn code_editor(ui: &mut Ui, text: &mut String, lang: Lang, editable: bool, m
     );
     resp.changed()
 }
+
+// ------------------------------------------------------------------ phone-style cards
+
+/// Brown of the card headers, like the phone app's editor.
+pub const CARD_HEAD: Color32 = Color32::from_rgb(60, 42, 14);
+/// Blue-grey of the card bodies.
+pub const CARD_BODY: Color32 = Color32::from_rgb(31, 34, 42);
+
+/// An on/off switch. Returns true when it was flipped.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(52.0, 28.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let p = ui.painter();
+    let track = if *on { ORANGE } else { Color32::from_gray(110) };
+    p.rect_filled(rect, 14.0, track);
+    let x = egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t);
+    p.circle_filled(pos2(x, rect.center().y), 10.5, Color32::from_rgb(28, 28, 30));
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn small_square(ui: &mut Ui, minus: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 7.0, orange_a(if resp.hovered() { 50 } else { 20 }));
+    p.rect_stroke(rect, 7.0, Stroke::new(1.2, ORANGE), StrokeKind::Inside);
+    let c = rect.center();
+    let s = Stroke::new(1.8, ORANGE);
+    p.line_segment([c - vec2(7.0, 0.0), c + vec2(7.0, 0.0)], s);
+    if !minus {
+        p.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], s);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// A number with minus and plus buttons on each side.
+pub fn stepper<N: egui::emath::Numeric>(ui: &mut Ui, value: &mut N, step: f64, min: f64, max: f64) -> bool {
+    let mut v = value.to_f64();
+    let before = v;
+    ui.spacing_mut().item_spacing.x = 8.0;
+    if small_square(ui, true) {
+        v -= step;
+    }
+    let decimals = if N::INTEGRAL { 0 } else if step < 0.1 { 2 } else { 1 };
+    ui.add_sized(
+        [64.0, 30.0],
+        egui::DragValue::new(&mut v).speed(step / 4.0).range(min..=max).max_decimals(decimals),
+    );
+    if small_square(ui, false) {
+        v += step;
+    }
+    v = v.clamp(min, max);
+    if !N::INTEGRAL {
+        v = (v * 100.0).round() / 100.0;
+    }
+    *value = N::from_f64(v);
+    v != before
+}
+
+/// A phone-style card: a brown header with a title (and an optional switch),
+/// and a body below it that shows while the switch is on, or always without one.
+pub fn card(ui: &mut Ui, title: &str, tip: &str, toggle: Option<&mut bool>, body: impl FnOnce(&mut Ui)) -> bool {
+    let mut flipped = false;
+    let w = ui.available_width();
+    let open = toggle.as_ref().map(|t| **t).unwrap_or(true);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::Frame::NONE.fill(CARD_HEAD).corner_radius(CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } }).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+        ui.set_width(w - 32.0);
+        ui.horizontal(|ui| {
+            let r = ui.label(egui::RichText::new(title).font(FontId::monospace(15.5)).color(TEXT).strong());
+            if !tip.is_empty() {
+                r.on_hover_text(tip);
+                ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED)).on_hover_text(tip);
+            }
+            if let Some(t) = toggle {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    flipped = switch(ui, t);
+                });
+            }
+        });
+    });
+    if open {
+        egui::Frame::NONE.fill(CARD_BODY).corner_radius(CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(w - 32.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            body(ui);
+        });
+    }
+    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.add_space(10.0);
+    flipped
+}
+
+/// One row inside a card: the label on the left, the controls on the right.
+pub fn card_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        let w = (ui.available_width() * 0.4).clamp(120.0, 210.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+        fit_text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(15.0), TEXT, w - 8.0);
+        add(ui);
+    });
+}

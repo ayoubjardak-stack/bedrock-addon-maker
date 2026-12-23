@@ -660,7 +660,7 @@ impl Workspace {
                 }
             }
         }
-        let needs_scripts = matches!(&def, PartDef::Item(x) if !x.ability.is_empty());
+        let needs_scripts = matches!(&def, PartDef::Item(x) if x.uses_script());
         self.update(slug, |m| {
             if needs_scripts {
                 m.scripts = true;
@@ -773,7 +773,10 @@ fn remove_part_files(addon: &Addon, part: Part, id: &str) {
     let mut files = vec![addon.bp_dir().join(part_bp_file(part, id))];
     match part {
         Part::Block => files.push(addon.bp_dir().join(format!("loot_tables/blocks/{id}.json"))),
-        Part::Item => files.push(addon.rp_dir().join(format!("attachables/{id}.json"))),
+        Part::Item => {
+            files.push(addon.rp_dir().join(format!("attachables/{id}.json")));
+            files.push(addon.bp_dir().join(format!("recipes/{id}_crafting.json")));
+        }
         Part::Entity => {
             files.push(addon.rp_dir().join(format!("entity/{id}.entity.json")));
             if addon.meta.entities.iter().any(|e| e.id == id && e.model != "custom") {
@@ -924,14 +927,33 @@ pub const ITEM_SCRIPT: &str = "addon_maker_items.js";
 fn write_item_scripts(addon: &Addon) -> Result<()> {
     let m = &addon.meta;
     let ns = &m.namespace;
-    let ids = |a: &str| -> Vec<String> { m.items.iter().filter(|i| i.ability == a).map(|i| format!("\"{ns}:{}\"", i.id)).collect() };
-    let (smash, lunge) = (ids("smash"), ids("lunge"));
+    let mut table = Map::new();
+    for it in m.items.iter().filter(|i| i.uses_script()) {
+        let mut e = Map::new();
+        match it.ability.as_str() {
+            "smash" => {
+                e.insert("smash".into(), json!(true));
+            }
+            "lunge" => {
+                e.insert("lunge".into(), json!(true));
+            }
+            _ => {}
+        }
+        if !it.hit_effect.is_empty() {
+            e.insert("hit".into(), json!([it.hit_effect, it.hit_seconds.max(1) * 20, it.hit_level.max(1) - 1]));
+        }
+        if !it.use_effect.is_empty() {
+            e.insert("use".into(), json!([it.use_effect, it.use_seconds.max(1) * 20, it.use_level.max(1) - 1]));
+        }
+        table.insert(format!("{ns}:{}", it.id), Value::Object(e));
+    }
     let main = addon.bp_dir().join(&m.script_entry);
     let file = main.parent().unwrap_or(&addon.bp_dir()).join(ITEM_SCRIPT);
-    if !m.scripts || (smash.is_empty() && lunge.is_empty() && !file.exists()) {
+    if !m.scripts || (table.is_empty() && !file.exists()) {
         return Ok(());
     }
-    let text = ITEM_SCRIPT_TEMPLATE.replace("SMASH_IDS", &smash.join(", ")).replace("LUNGE_IDS", &lunge.join(", "));
+    let items = serde_json::to_string_pretty(&Value::Object(table)).map_err(io("json"))?;
+    let text = ITEM_SCRIPT_TEMPLATE.replace("ITEMS_TABLE", &items);
     fs::create_dir_all(file.parent().unwrap()).map_err(io("create scripts"))?;
     fs::write(&file, text).map_err(io("write item script"))?;
     let line = format!("import \"./{ITEM_SCRIPT}\";");
@@ -942,12 +964,12 @@ fn write_item_scripts(addon: &Addon) -> Result<()> {
     Ok(())
 }
 
-const ITEM_SCRIPT_TEMPLATE: &str = r#"// Made by Addon Maker for the item abilities you picked. It is rewritten each
-// time you save an item, so put your own code in your main script instead.
+const ITEM_SCRIPT_TEMPLATE: &str = r#"// Made by Addon Maker for the item abilities and effects you picked. It is
+// rewritten each time you save an item, so put your own code in your main script.
 import { world, system, EquipmentSlot, EntityDamageCause } from "@minecraft/server";
 
-const SMASH = [SMASH_IDS];
-const LUNGE = [LUNGE_IDS];
+// Item id -> what it does. hit/use: [effect, ticks, amplifier].
+const ITEMS = ITEMS_TABLE;
 const lastLunge = new Map();
 
 function heldItem(player) {
@@ -958,34 +980,50 @@ function heldItem(player) {
   }
 }
 
-// Smash: hitting while falling does extra damage, more the faster you fall.
 world.afterEvents.entityHitEntity.subscribe((event) => {
   const player = event.damagingEntity;
-  if (!SMASH.length || player?.typeId !== "minecraft:player") return;
+  if (player?.typeId !== "minecraft:player") return;
   const item = heldItem(player);
-  if (!item || !SMASH.includes(item.typeId)) return;
-  const speed = -player.getVelocity().y;
-  if (speed < 0.3) return;
-  const bonus = Math.min(40, Math.round(speed * 10));
+  const info = item && ITEMS[item.typeId];
+  if (!info) return;
   system.run(() => {
     try {
-      event.hitEntity.applyDamage(bonus, { cause: EntityDamageCause.entityAttack, damagingEntity: player });
-      // Like the vanilla mace, a smash saves you from the fall.
-      player.addEffect("slow_falling", 20, { showParticles: false });
+      // Smash: hitting while falling does extra damage, more the faster you fall.
+      if (info.smash) {
+        const speed = -player.getVelocity().y;
+        if (speed >= 0.3) {
+          const bonus = Math.min(40, Math.round(speed * 10));
+          event.hitEntity.applyDamage(bonus, { cause: EntityDamageCause.entityAttack, damagingEntity: player });
+          // Like the vanilla mace, a smash saves you from the fall.
+          player.addEffect("slow_falling", 20, { showParticles: false });
+        }
+      }
+      // Effect on the mob or player you hit.
+      if (info.hit) {
+        event.hitEntity.addEffect(info.hit[0], info.hit[1], { amplifier: info.hit[2] });
+      }
     } catch {}
   });
 });
 
-// Lunge: using the item pushes you forward. Once a second at most.
 world.afterEvents.itemUse.subscribe((event) => {
   const player = event.source;
-  if (!LUNGE.length || !LUNGE.includes(event.itemStack.typeId)) return;
-  const last = lastLunge.get(player.id) ?? -100;
-  if (system.currentTick - last < 20) return;
-  lastLunge.set(player.id, system.currentTick);
-  const dir = player.getViewDirection();
+  const info = ITEMS[event.itemStack.typeId];
+  if (!info) return;
   try {
-    player.applyKnockback({ x: dir.x * 2.2, z: dir.z * 2.2 }, 0.3);
+    // Lunge: using the item pushes you forward. Once a second at most.
+    if (info.lunge) {
+      const last = lastLunge.get(player.id) ?? -100;
+      if (system.currentTick - last >= 20) {
+        lastLunge.set(player.id, system.currentTick);
+        const dir = player.getViewDirection();
+        player.applyKnockback({ x: dir.x * 2.2, z: dir.z * 2.2 }, 0.3);
+      }
+    }
+    // Effect on you when you use it.
+    if (info.use) {
+      player.addEffect(info.use[0], info.use[1], { amplifier: info.use[2] });
+    }
   } catch {}
 });
 "#;
@@ -1051,6 +1089,15 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
             }
         }
     }
+    for it in &m.items {
+        let craft = bp.join(format!("recipes/{}_crafting.json", it.id));
+        match it.craft_recipe(ns) {
+            Some(r) => write_json(&craft, &content::recipe_json(ns, &r)?)?,
+            None => {
+                let _ = fs::remove_file(&craft);
+            }
+        }
+    }
     write_item_scripts(addon)?;
     merge_texture_list(
         &rp.join("textures/item_texture.json"),
@@ -1072,7 +1119,10 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
         }
         for (i, key) in b.texture_keys(ns).into_iter().enumerate() {
             let seed = format!("{}{}", b.id, ["", "_top", "_bottom"][i]);
-            write_png_if_missing(&rp.join(format!("textures/blocks/{key}.png")), || crate::art::block_placeholder(&seed).png())?;
+            let face = if b.top_bottom { ["Sides", "Top", "Bottom"][i] } else { "All sides" };
+            write_png_if_missing(&rp.join(format!("textures/blocks/{key}.png")), || {
+                if b.look.is_empty() { crate::art::block_placeholder(&seed) } else { crate::picker::block_face(&b.look, &b.id, face) }.png()
+            })?;
             terrain.insert(key.clone(), json!({ "textures": format!("textures/blocks/{key}") }));
         }
         sounds.insert(format!("{ns}:{}", b.id), json!({ "sound": b.sound }));
@@ -1322,7 +1372,7 @@ pub(crate) mod tests {
         let main = fs::read_to_string(a.bp_dir().join(&a.meta.script_entry)).unwrap();
         assert!(main.starts_with("import \"./addon_maker_items.js\";"));
         let items = fs::read_to_string(a.bp_dir().join("scripts/addon_maker_items.js")).unwrap();
-        assert!(items.contains(&format!("const SMASH = [\"{}:mace\"];", a.meta.namespace)));
+        assert!(items.contains(&format!("\"{}:mace\": {{\n    \"smash\": true", a.meta.namespace)), "{items}");
         // Saving again doesn't add a second import.
         w.save_part(&slug, Some("mace"), PartDef::Item(a.meta.items[1].clone())).unwrap();
         let main = fs::read_to_string(a.bp_dir().join(&a.meta.script_entry)).unwrap();
@@ -1330,6 +1380,28 @@ pub(crate) mod tests {
 
         w.remove_part(&slug, Part::Item, "dia_chest").unwrap();
         assert!(!a.rp_dir().join("attachables/dia_chest.json").exists());
+    }
+
+    #[test]
+    fn item_crafting_and_effects() {
+        let (_d, mut w) = ws();
+        let slug = w.create_addon(&new("Craft")).unwrap();
+        let mut sword = crate::templates::build("sword", "iron");
+        sword.id = "s".into();
+        sword.craft = true;
+        sword.craft_grid = vec!["".into(), "iron_ingot".into(), "".into(), "".into(), "iron_ingot".into(), "".into(), "".into(), "stick".into(), "".into()];
+        sword.hit_effect = "poison".into();
+        w.save_part(&slug, None, PartDef::Item(sword)).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        let r = read_json(&a.bp_dir().join("recipes/s_crafting.json")).unwrap();
+        assert_eq!(r["minecraft:recipe_shaped"]["result"]["item"], format!("{}:s", a.meta.namespace));
+        let js = fs::read_to_string(a.bp_dir().join("scripts/addon_maker_items.js")).unwrap();
+        assert!(js.contains("\"poison\""), "{js}");
+        assert!(a.meta.scripts);
+        let mut it = a.meta.items[0].clone();
+        it.craft = false;
+        w.save_part(&slug, Some("s"), PartDef::Item(it)).unwrap();
+        assert!(!a.bp_dir().join("recipes/s_crafting.json").exists());
     }
 
     #[test]

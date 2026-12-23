@@ -9,6 +9,7 @@ mod files;
 mod import;
 mod install;
 mod painter;
+mod picker;
 mod project;
 mod templates;
 mod widgets;

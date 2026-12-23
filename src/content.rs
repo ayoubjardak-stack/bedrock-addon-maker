@@ -78,7 +78,48 @@ pub struct ItemDef {
     pub cooldown: f32,
     /// Script ability: "", smash (mace) or lunge (spear). Turns scripts on.
     pub ability: String,
+    /// Creative menu group, like "sword" for itemGroup.name.sword. "" for none.
+    pub group: String,
+    pub fire_resistant: bool,
+    /// "", common, uncommon, rare or epic.
+    pub rarity: String,
+    /// Block it places when used, "" for none.
+    pub block_placer: String,
+    /// Entity it spawns when used, "" for none.
+    pub entity_placer: String,
+    /// Extra item tags, like minecraft:is_sword.
+    pub tags: Vec<String>,
+    /// Effect given to what you hit: effect id, seconds, level (1 = level I). Uses a script.
+    pub hit_effect: String,
+    pub hit_seconds: u32,
+    pub hit_level: u32,
+    /// Effect given to you when you use the item. Uses a script.
+    pub use_effect: String,
+    pub use_seconds: u32,
+    pub use_level: u32,
+    /// A shaped crafting recipe that makes this item.
+    pub craft: bool,
+    pub craft_count: u32,
+    pub craft_grid: Vec<String>,
     pub extra: String,
+}
+
+impl ItemDef {
+    /// Does it need the item script (abilities and effects)?
+    pub fn uses_script(&self) -> bool {
+        !self.ability.is_empty() || !self.hit_effect.is_empty() || !self.use_effect.is_empty()
+    }
+
+    /// The crafting recipe for this item, if it has one.
+    pub fn craft_recipe(&self, ns: &str) -> Option<RecipeDef> {
+        self.craft.then(|| RecipeDef {
+            id: format!("{}_crafting", self.id),
+            kind: RecipeKind::Shaped,
+            grid: { let mut g = self.craft_grid.clone(); g.resize(9, String::new()); g },
+            result: format!("{ns}:{}", self.id),
+            count: self.craft_count.max(1),
+        })
+    }
 }
 
 impl Default for ItemDef {
@@ -115,6 +156,21 @@ impl Default for ItemDef {
             leaves_item: String::new(),
             cooldown: 0.0,
             ability: String::new(),
+            group: String::new(),
+            fire_resistant: false,
+            rarity: String::new(),
+            block_placer: String::new(),
+            entity_placer: String::new(),
+            tags: vec![],
+            hit_effect: String::new(),
+            hit_seconds: 5,
+            hit_level: 1,
+            use_effect: String::new(),
+            use_seconds: 10,
+            use_level: 1,
+            craft: false,
+            craft_count: 1,
+            craft_grid: vec![String::new(); 9],
             extra: String::new(),
         }
     }
@@ -221,6 +277,24 @@ pub fn item_json(ns: &str, it: &ItemDef) -> Result<Value, String> {
     if it.cooldown > 0.0 {
         c.insert("minecraft:cooldown".into(), json!({ "category": full, "duration": it.cooldown }));
     }
+    if it.fire_resistant {
+        c.insert("minecraft:fire_resistant".into(), json!({ "value": true }));
+    }
+    if !it.rarity.is_empty() {
+        c.insert("minecraft:rarity".into(), json!(it.rarity));
+    }
+    if !it.block_placer.trim().is_empty() {
+        c.insert("minecraft:block_placer".into(), json!({ "block": full_id(&it.block_placer) }));
+    }
+    if !it.entity_placer.trim().is_empty() {
+        c.insert("minecraft:entity_placer".into(), json!({ "entity": full_id(&it.entity_placer) }));
+    }
+    for t in &it.tags {
+        let t = t.trim();
+        if !t.is_empty() && !tags.iter().any(|x| x == t) {
+            tags.push(t.to_string());
+        }
+    }
     if !tags.is_empty() {
         c.insert("minecraft:tags".into(), json!({ "tags": tags }));
     }
@@ -228,11 +302,37 @@ pub fn item_json(ns: &str, it: &ItemDef) -> Result<Value, String> {
     Ok(json!({
         "format_version": "1.21.40",
         "minecraft:item": {
-            "description": { "identifier": full, "menu_category": { "category": it.category } },
+            "description": { "identifier": full, "menu_category": menu_category(&it.category, &it.group) },
             "components": c
         }
     }))
 }
+
+fn menu_category(category: &str, group: &str) -> Value {
+    if group.trim().is_empty() {
+        json!({ "category": category })
+    } else {
+        json!({ "category": category, "group": format!("minecraft:itemGroup.name.{}", group.trim()) })
+    }
+}
+
+/// Effects an item can give, as (id, name).
+pub const EFFECTS: [(&str, &str); 26] = [
+    ("speed", "Speed"), ("slowness", "Slowness"), ("haste", "Haste"), ("mining_fatigue", "Mining fatigue"),
+    ("strength", "Strength"), ("weakness", "Weakness"), ("instant_health", "Instant health"), ("instant_damage", "Instant damage"),
+    ("jump_boost", "Jump boost"), ("nausea", "Nausea"), ("regeneration", "Regeneration"), ("resistance", "Resistance"),
+    ("fire_resistance", "Fire resistance"), ("water_breathing", "Water breathing"), ("invisibility", "Invisibility"),
+    ("blindness", "Blindness"), ("night_vision", "Night vision"), ("hunger", "Hunger"), ("poison", "Poison"),
+    ("wither", "Wither"), ("health_boost", "Health boost"), ("absorption", "Absorption"), ("levitation", "Levitation"),
+    ("slow_falling", "Slow falling"), ("darkness", "Darkness"), ("wind_charged", "Wind charged"),
+];
+
+/// Creative menu groups for items, as (id, name).
+pub const ITEM_GROUPS: [(&str, &str); 17] = [
+    ("", "None"), ("sword", "Swords"), ("axe", "Axes"), ("pickaxe", "Pickaxes"), ("shovel", "Shovels"), ("hoe", "Hoes"),
+    ("helmet", "Helmets"), ("chestplate", "Chestplates"), ("leggings", "Leggings"), ("boots", "Boots"), ("arrow", "Arrows"),
+    ("cookedFood", "Cooked food"), ("miscFood", "Other food"), ("potion", "Potions"), ("ore", "Ores"), ("record", "Music discs"), ("enchantedBook", "Enchanted books"),
+];
 
 /// What a tool mines faster. Block tags are the ones vanilla blocks carry.
 fn dig_speeds(tool: &str, speed: f32) -> Vec<Value> {
@@ -330,6 +430,8 @@ pub struct BlockDef {
     pub drop_item: String,
     pub drop_min: u32,
     pub drop_max: u32,
+    /// Starting texture style from the Select item screen: log, glass, leaves, ice, ore, glowing.
+    pub look: String,
     pub extra: String,
 }
 
@@ -353,6 +455,7 @@ impl Default for BlockDef {
             drop_item: String::new(),
             drop_min: 1,
             drop_max: 1,
+            look: String::new(),
             extra: String::new(),
         }
     }

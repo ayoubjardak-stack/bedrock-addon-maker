@@ -3,7 +3,7 @@
 
 use crate::art;
 use crate::check::{check, Issue};
-use crate::content::{BlockDef, EntityDef, RecipeDef, RecipeKind};
+use crate::content::RecipeKind;
 use crate::editor::{section, EditorAction, PackAction, PackEditor, PartEditor};
 use crate::files::{open_folder, FilesAction, FilesView};
 use crate::project::{identifier, Addon, ItemDef, NewAddon, Part, PartDef, Workspace};
@@ -49,6 +49,23 @@ enum View {
     Part(Box<PartEditor>),
     Pack(PackEditor),
     Files(FilesView),
+    Picker(PickerState),
+}
+
+/// The Select item screen.
+struct PickerState {
+    slug: String,
+    search: String,
+    tier: String,
+    /// Category shown as current on the left.
+    cat: usize,
+    /// Category to scroll to on the next frame.
+    jump: Option<usize>,
+}
+
+fn catalog() -> &'static [crate::picker::Category] {
+    static CAT: std::sync::OnceLock<Vec<crate::picker::Category>> = std::sync::OnceLock::new();
+    CAT.get_or_init(crate::picker::catalog)
 }
 
 /// App settings, kept outside the workspace so the workspace itself can move.
@@ -88,7 +105,8 @@ enum Dialog {
     ConfirmDetach(String, Part, String),
     PickExport,
     PickFor(Option<Part>),
-    ItemTemplate(ItemPick),
+    /// A list of one kind of part (None: everything that drops items), with Edit buttons.
+    Manager(String, Option<Part>),
     Exported(PathBuf),
     Issues(String, Vec<Issue>),
     Message(String, String),
@@ -112,6 +130,8 @@ enum Action {
     AddTo(String, Part),
     /// Open a new item made from a template.
     AddItem(String, Box<ItemDef>),
+    /// Something picked on the Select item screen, with the material.
+    Make(String, crate::picker::Make, String),
     Edit(String, Part, String),
     Pack(String),
     Files(String),
@@ -124,18 +144,6 @@ enum Action {
     Tab(Tab),
     /// Do the action even if an editor has unsaved changes.
     Force(Box<Action>),
-}
-
-struct ItemPick {
-    slug: String,
-    key: String,
-    tier: String,
-}
-
-impl ItemPick {
-    fn new(slug: String) -> Self {
-        Self { slug, key: "sword".into(), tier: "iron".into() }
-    }
 }
 
 struct Toast {
@@ -221,14 +229,6 @@ pub fn style(ctx: &egui::Context) {
     });
 }
 
-fn new_def(part: Part) -> PartDef {
-    match part {
-        Part::Item => PartDef::Item(ItemDef::default()),
-        Part::Block => PartDef::Block(BlockDef::default()),
-        Part::Entity => PartDef::Entity(EntityDef::default()),
-        Part::Recipe => PartDef::Recipe(RecipeDef { id: String::new(), kind: RecipeKind::Shaped, grid: vec![String::new(); 9], result: String::new(), count: 1 }),
-    }
-}
 
 impl AddonMakerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -351,7 +351,7 @@ impl AddonMakerApp {
             View::Part(e) => e.dirty(),
             View::Pack(p) => p.draft != p.saved,
             View::Files(f) => f.dirty(),
-            View::Home => false,
+            View::Picker(_) | View::Home => false,
         }
     }
 
@@ -367,8 +367,7 @@ impl AddonMakerApp {
         for a in actions {
             // Leaving an editor with unsaved changes asks first.
             // Picking an item template happens first; leaving is asked when the item opens.
-            let leaves = matches!(a, Action::Home | Action::Tab(_) | Action::Edit(..) | Action::Pack(_) | Action::Files(_) | Action::AddItem(..))
-                || matches!(a, Action::AddTo(_, p) | Action::Add(p) if p != Part::Item);
+            let leaves = matches!(a, Action::Home | Action::Tab(_) | Action::Edit(..) | Action::Pack(_) | Action::Files(_) | Action::AddTo(..) | Action::Add(_));
             if leaves && self.unsaved() {
                 self.dialog = Dialog::Leave(Box::new(a));
                 continue;
@@ -436,34 +435,81 @@ impl AddonMakerApp {
                         self.view = View::Files(FilesView::new(&slug));
                     }
                 }
-                Action::Add(Part::Item) | Action::AddTo(_, Part::Item) if target.is_some() || matches!(a, Action::AddTo(..)) => {
-                    let slug = match a {
-                        Action::AddTo(s, _) => s,
-                        _ => target.unwrap(),
-                    };
-                    self.dialog = Dialog::ItemTemplate(ItemPick::new(slug));
-                }
                 Action::AddItem(slug, def) => {
                     let mut def = *def;
                     // A free id from the name: iron_sword, then iron_sword_2 and so on.
                     if let Some(a) = ws.get(&slug) {
-                        let base = identifier(&def.display_name);
-                        let mut id = base.clone();
-                        let mut n = 2;
-                        while !base.is_empty() && a.meta.id_taken(Part::Item, &id, None) {
-                            id = format!("{base}_{n}");
-                            n += 1;
-                        }
-                        def.id = id;
+                        def.id = free_id(a, Part::Item, &def.display_name);
                     }
                     self.open_editor(&slug, PartDef::Item(def), true);
                 }
                 Action::Add(part) => match target {
-                    Some(s) => self.open_editor(&s, new_def(part), true),
+                    Some(s) => self.open_picker(s, part),
                     None if ws.addons.is_empty() => self.toast(ctx, "Create an add-on first, then add things to it.", true),
                     None => self.dialog = Dialog::PickFor(Some(part)),
                 },
-                Action::AddTo(slug, part) => self.open_editor(&slug, new_def(part), true),
+                Action::AddTo(slug, part) => self.open_picker(slug, part),
+                Action::Make(slug, make, tier) => {
+                    use crate::picker::Make;
+                    match &make {
+                        Make::Item(_) | Make::Throw(..) | Make::GoldenFood => {
+                            if let Some(def) = crate::picker::item(&make, &tier) {
+                                self.apply(ctx, vec![Action::AddItem(slug, Box::new(def))]);
+                            }
+                            return;
+                        }
+                        Make::ArmorSet(t) => {
+                            let mut made = vec![];
+                            let mut error = None;
+                            for mut piece in crate::picker::armor_set(t) {
+                                if let Some(a) = ws.get(&slug) {
+                                    piece.id = free_id(a, Part::Item, &piece.display_name);
+                                }
+                                let name = piece.display_name.clone();
+                                match ws.save_part(&slug, None, PartDef::Item(piece)) {
+                                    Ok(_) => made.push(name),
+                                    Err(e) => error = Some(e),
+                                }
+                            }
+                            self.view = View::Home;
+                            self.selected = Some(slug.clone());
+                            self.issue_counts.remove(&slug);
+                            match error {
+                                Some(e) => self.toast(ctx, e, true),
+                                None => self.toast(ctx, format!("Made {}", made.join(", ")), false),
+                            }
+                        }
+                        Make::Block(look) => {
+                            let mut b = crate::picker::block(look);
+                            if let Some(a) = ws.get(&slug) {
+                                b.id = free_id(a, Part::Block, &b.display_name);
+                            }
+                            self.open_editor(&slug, PartDef::Block(b), true);
+                        }
+                        Make::Entity(kind) => {
+                            let mut x = crate::picker::entity(kind);
+                            if let Some(a) = ws.get(&slug) {
+                                x.id = free_id(a, Part::Entity, &x.display_name);
+                            }
+                            self.open_editor(&slug, PartDef::Entity(x), true);
+                        }
+                        Make::Recipe(kind) => self.open_editor(&slug, PartDef::Recipe(crate::picker::recipe(*kind)), true),
+                        Make::Tick => {
+                            self.view = View::Home;
+                            self.dialog = Dialog::Tick(slug, String::new());
+                        }
+                        Make::Scripts => {
+                            if let Some(mut m) = ws.get(&slug).map(|a| a.meta.clone()) {
+                                let was_on = m.scripts;
+                                m.scripts = true;
+                                let r = ws.save_settings(&slug, &m);
+                                if self.report(ctx, r, if was_on { "Scripts are on. Your main script is in the Files view." } else { "Scripts are on now. Your main script is in the Files view." }) {
+                                    self.view = View::Files(FilesView::new(&slug));
+                                }
+                            }
+                        }
+                    }
+                }
                 Action::Edit(slug, part, id) => {
                     if let Some(def) = ws.get(&slug).and_then(|a| a.meta.get_part(part, &id)) {
                         self.open_editor(&slug, def, false);
@@ -546,22 +592,150 @@ impl AddonMakerApp {
         }
     }
 
-    fn sidebar_is_wide(&self, ctx: &egui::Context) -> bool {
-        self.sidebar_wide.unwrap_or_else(|| ctx.content_rect().width() >= 1180.0)
+    fn open_picker(&mut self, slug: String, part: Part) {
+        let cat_name = match part {
+            Part::Item => "Combat",
+            Part::Block => "Building block",
+            Part::Entity => "Custom mobs",
+            Part::Recipe => "Recipe",
+        };
+        let cat = catalog().iter().position(|c| c.name == cat_name).unwrap_or(0);
+        self.selected = Some(slug.clone());
+        self.tab = Tab::Creator;
+        self.view = View::Picker(PickerState { slug, search: String::new(), tier: "iron".into(), cat, jump: Some(cat) });
     }
 
-    /// A template's picture in the tier colours, made once and kept.
-    fn template_icon(&mut self, ctx: &egui::Context, key: &str, tier: &str) -> TextureId {
-        let name = format!("tpl/{key}/{tier}");
+    /// The picture of a Select item tile, made once and kept. The bool says it's a block (drawn in 3D).
+    fn picker_tex(&mut self, ctx: &egui::Context, make: &crate::picker::Make, tier: &str) -> (TextureId, bool) {
+        let tier = if crate::picker::has_tiers(make) { tier } else { "" };
+        let name = format!("pick/{make:?}/{tier}");
+        let block = matches!(make, crate::picker::Make::Block(_));
         if let Some(t) = self.template_tex.get(&name) {
-            return t.id();
+            return (t.id(), block);
         }
-        let mut def = crate::templates::build(key, tier);
-        def.id = key.into();
-        let t = load(ctx, &name, &crate::templates::icon(&def));
+        let px = match crate::picker::picture(make, tier) {
+            crate::picker::Pic::Flat(p) | crate::picker::Pic::Block(p) => p,
+        };
+        let t = load(ctx, &name, &px);
         let id = t.id();
         self.template_tex.insert(name, t);
-        id
+        (id, block)
+    }
+
+    fn picker(&mut self, ui: &mut Ui, ctx: &egui::Context, st: &mut PickerState, actions: &mut Vec<Action>) {
+        let cats = catalog();
+        let q = st.search.trim().to_lowercase();
+        let matches = |e: &crate::picker::Entry| q.is_empty() || e.name.to_lowercase().contains(&q) || e.about.to_lowercase().contains(&q);
+        let tex: Vec<Vec<(TextureId, bool)>> =
+            cats.iter().map(|c| c.entries.iter().map(|e| self.picker_tex(ctx, &e.make, &st.tier)).collect()).collect();
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            actions.push(Action::Home);
+        }
+        ui.add_space(10.0);
+        // Search bar
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        ui.painter().rect_filled(rect, 14.0, Color32::from_gray(58));
+        paint_icon(ui.painter(), Icon::Search, Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(20.0, 20.0)), Color32::from_gray(210));
+        let edit = Rect::from_min_max(pos2(rect.left() + 50.0, rect.top() + 12.0), pos2(rect.right() - 14.0, rect.bottom() - 10.0));
+        let r = ui.put(edit, TextEdit::singleline(&mut st.search).frame(Frame::NONE).hint_text("Search").font(FontId::proportional(17.0)));
+        if ui.memory(|m| m.focused().is_none()) {
+            r.request_focus();
+        }
+        ui.add_space(8.0);
+        // Material for tools, weapons and armor.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Material for tools, weapons and armor:").color(MUTED));
+            for t in crate::templates::TOOL_TIERS.iter().map(|t| (t.key, t.name)).chain([("leather", "Leather"), ("chain", "Chainmail")]) {
+                let label = if t.0 == "custom" { "Your own" } else { t.1 };
+                if ui.selectable_label(st.tier == t.0, label).clicked() {
+                    st.tier = t.0.into();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let h = ui.available_height();
+        ui.horizontal_top(|ui| {
+            // Categories on the left
+            ui.allocate_ui_with_layout(vec2(190.0, h), Layout::top_down(Align::Min), |ui| {
+                ScrollArea::vertical().id_salt("pick_cats").auto_shrink([false, false]).show(ui, |ui| {
+                    for (i, c) in cats.iter().enumerate() {
+                        if !c.entries.iter().any(matches) {
+                            continue;
+                        }
+                        let (r, resp) = ui.allocate_exact_size(vec2(176.0, 52.0), Sense::click());
+                        let on = st.cat == i;
+                        if on {
+                            ui.painter().rect_filled(r, 14.0, Color32::from_rgb(34, 37, 46));
+                            let tip = [pos2(r.right(), r.center().y - 7.0), pos2(r.right() + 8.0, r.center().y), pos2(r.right(), r.center().y + 7.0)];
+                            ui.painter().add(egui::Shape::convex_polygon(tip.to_vec(), Color32::from_rgb(34, 37, 46), Stroke::NONE));
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 14.0, Color32::from_white_alpha(8));
+                        }
+                        let font = if on { FontId::proportional(16.0) } else { FontId::proportional(15.0) };
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, c.name, font, if on { TEXT } else { MUTED });
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            st.cat = i;
+                            st.jump = Some(i);
+                        }
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            // Tiles on the right
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::top_down(Align::Min), |ui| {
+                ScrollArea::vertical().id_salt("pick_tiles").auto_shrink([false, false]).show(ui, |ui| {
+                    let top = ui.clip_rect().top();
+                    let mut current = None;
+                    for (i, c) in cats.iter().enumerate() {
+                        let shown: Vec<usize> = (0..c.entries.len()).filter(|&j| matches(&c.entries[j])).collect();
+                        if shown.is_empty() {
+                            continue;
+                        }
+                        let head = ui.label(RichText::new(format!("{} ({})", c.name.to_uppercase(), shown.len())).font(FontId::monospace(17.0)).color(TEXT).strong());
+                        if st.jump == Some(i) {
+                            head.scroll_to_me(Some(Align::TOP));
+                            st.jump = None;
+                        }
+                        if head.rect.top() <= top + 60.0 || current.is_none() {
+                            current = Some(i);
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                            for j in shown {
+                                let en = &c.entries[j];
+                                let (t, block) = tex[i][j];
+                                let mut name = en.name.to_string();
+                                if crate::picker::has_tiers(&en.make) {
+                                    if let Some(tr) = crate::templates::find(match &en.make { crate::picker::Make::Item(k) => k, _ => "" })
+                                        .and_then(|tp| crate::templates::tiers_of(tp).iter().find(|x| x.key == st.tier))
+                                    {
+                                        name = format!("{} {}", if tr.key == "custom" { "Your" } else { tr.name }, en.name);
+                                    }
+                                }
+                                if pick_tile(ui, &name, t, block).on_hover_text(en.about).clicked() {
+                                    actions.push(Action::Make(st.slug.clone(), en.make.clone(), st.tier.clone()));
+                                }
+                            }
+                        });
+                        ui.add_space(22.0);
+                    }
+                    if current.is_none() {
+                        ui.label(RichText::new(format!("Nothing matches \"{}\".", st.search.trim())).color(MUTED));
+                    }
+                    if st.jump.is_none() {
+                        if let Some(c) = current {
+                            st.cat = c;
+                        }
+                    }
+                    ui.add_space(60.0);
+                });
+            });
+        });
+    }
+
+    fn sidebar_is_wide(&self, ctx: &egui::Context) -> bool {
+        self.sidebar_wide.unwrap_or_else(|| ctx.content_rect().width() >= 1180.0)
     }
 
     fn new_addon_dialog(&self) -> Dialog {
@@ -788,6 +962,7 @@ impl AddonMakerApp {
             }
             View::Pack(p) => Some((p.saved.name.clone(), "Pack settings".into())),
             View::Files(f) => Some((self.ws.as_ref().and_then(|w| w.get(&f.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Files".into())),
+            View::Picker(p) => Some((self.ws.as_ref().and_then(|w| w.get(&p.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Select item".into())),
         };
         ui.horizontal(|ui| {
             ui.set_height(46.0);
@@ -970,18 +1145,97 @@ impl AddonMakerApp {
     // ---------------------------------------------------------------- other tabs
 
     fn manage(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Every add-on in your workspace. Raise the version before you share an update, so Minecraft picks up the change.").color(MUTED));
-        ui.add_space(12.0);
         let Some(ws) = &self.ws else { return };
         if ws.addons.is_empty() {
             self.empty_state(ui, actions);
             return;
         }
         let addons = ws.addons.clone();
-        let block = self.tex.block.id();
+        let slug = self.selected.clone().filter(|s| addons.iter().any(|a| &a.slug == s)).unwrap_or_else(|| addons[0].slug.clone());
+        let addon = addons.iter().find(|a| a.slug == slug).cloned().unwrap();
+        let problems = self.issues(ui.ctx(), &slug);
+        let icon = self.image(ui.ctx(), &addon.pack_icon()).map(|t| t.id());
+        use crate::picker::Make;
+        let pics: Vec<(TextureId, bool)> = [
+            Make::Item("sword"), Make::Block("ore"), Make::Recipe(RecipeKind::Shaped), Make::Block("block"), Make::Entity("animal"),
+            Make::Scripts, Make::Tick, Make::Recipe(RecipeKind::Furnace),
+        ]
+        .iter()
+        .map(|m| self.picker_tex(ui.ctx(), m, "diamond"))
+        .collect();
+        let chest = self.tex.chest.id();
+        let showcase = self.tex.showcase.id();
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for a in &addons {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("PROJECT").font(FontId::monospace(17.0)).color(TEXT).strong());
+                ui.add_space(12.0);
+                egui::ComboBox::from_id_salt("manage_addon").selected_text(&addon.meta.name).width(260.0).show_ui(ui, |ui| {
+                    for a in &addons {
+                        if ui.selectable_label(a.slug == slug, &a.meta.name).clicked() {
+                            actions.push(Action::Select(Some(a.slug.clone())));
+                        }
+                    }
+                });
+                ui.label(RichText::new(format!("v{}  ·  {} parts", addon.version_string(), addon.meta.part_count())).color(MUTED));
+            });
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                if manage_tile(ui, "Project", Tile::Image(icon.unwrap_or(self.tex.block.id()), icon.is_none())).on_hover_text("Name, version, namespace, pack icon and scripts").clicked() {
+                    actions.push(Action::Pack(slug.clone()));
+                }
+                if manage_tile(ui, "Download", Tile::Icon(Icon::Export)).on_hover_text("Export a .mcaddon file").clicked() {
+                    actions.push(Action::Export(slug.clone()));
+                }
+                if manage_tile(ui, "Test in game", Tile::Icon(Icon::Download)).on_hover_text("Copy the packs into Minecraft's development packs").clicked() {
+                    actions.push(Action::Install(slug.clone()));
+                }
+                let label = if problems == 0 { "No problems".to_string() } else { format!("{problems} problems") };
+                if manage_tile(ui, &label, Tile::Icon(Icon::Check)).on_hover_text("Check for broken files, missing textures and wrong ids").clicked() {
+                    actions.push(Action::Check(slug.clone()));
+                }
+                if manage_tile(ui, "New version", Tile::Icon(Icon::Up)).on_hover_text("Raise the version (1.0.0 to 1.0.1) before you share an update").clicked() {
+                    actions.push(Action::Bump(slug.clone()));
+                }
+                if manage_tile(ui, "Open folder", Tile::Icon(Icon::Open)).clicked() {
+                    actions.push(Action::Reveal(addon.dir.clone()));
+                }
+            });
+            ui.add_space(22.0);
+            ui.label(RichText::new("EDITORS").font(FontId::monospace(17.0)).color(TEXT).strong());
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                let tiles: [(&str, &str, Tile, Action); 10] = [
+                    ("Items manager", "Every item in this add-on", Tile::Image(pics[0].0, pics[0].1), Action::Dialog(Dialog::Manager(slug.clone(), Some(Part::Item)))),
+                    ("Drop item manager", "What blocks and mobs drop", Tile::Image(chest, false), Action::Dialog(Dialog::Manager(slug.clone(), None))),
+                    ("Recipe manager", "Crafting and furnace recipes", Tile::Image(pics[2].0, pics[2].1), Action::Dialog(Dialog::Manager(slug.clone(), Some(Part::Recipe)))),
+                    ("Block manager", "Every block in this add-on", Tile::Image(pics[3].0, pics[3].1), Action::Dialog(Dialog::Manager(slug.clone(), Some(Part::Block)))),
+                    ("Mob manager", "Every mob in this add-on", Tile::Image(pics[4].0, pics[4].1), Action::Dialog(Dialog::Manager(slug.clone(), Some(Part::Entity)))),
+                    ("Select item", "Add something new", Tile::Image(pics[1].0, pics[1].1), Action::AddTo(slug.clone(), Part::Item)),
+                    ("Scripts", "Turn on the Script API and edit main.js", Tile::Image(pics[5].0, pics[5].1), Action::Make(slug.clone(), Make::Scripts, String::new())),
+                    ("Tick functions", "Commands that run every tick", Tile::Image(pics[6].0, pics[6].1), Action::Make(slug.clone(), Make::Tick, String::new())),
+                    ("Files", "Every file, with a code editor", Tile::Icon(Icon::Code), Action::Files(slug.clone())),
+                    ("Showcase", "A description to share", Tile::Image(showcase, false), Action::Tab(Tab::Showcase)),
+                ];
+                for (name, tip, tile, action) in tiles {
+                    if manage_tile(ui, name, tile).on_hover_text(tip).clicked() {
+                        actions.push(action);
+                    }
+                }
+            });
+            ui.add_space(22.0);
+            ui.label(RichText::new("ALL ADD-ONS").font(FontId::monospace(17.0)).color(TEXT).strong());
+            ui.add_space(10.0);
+            self.addon_rows(ui, &addons, actions);
+        });
+    }
+
+    fn addon_rows(&mut self, ui: &mut Ui, addons: &[Addon], actions: &mut Vec<Action>) {
+        let block = self.tex.block.id();
+        {
+            for a in addons {
                 let icon = self.image(ui.ctx(), &a.pack_icon());
                 let problems = self.issues(ui.ctx(), &a.slug);
                 row_frame().show(ui, |ui| {
@@ -1033,7 +1287,7 @@ impl AddonMakerApp {
                 });
                 ui.add_space(6.0);
             }
-        });
+        }
     }
 
     fn exports(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -1230,6 +1484,7 @@ impl AddonMakerApp {
             View::Part(e) => e.slug.clone(),
             View::Pack(p) => p.slug.clone(),
             View::Files(f) => f.slug.clone(),
+            View::Picker(p) => p.slug.clone(),
             View::Home => return,
         };
         let Some(addon) = self.ws.as_ref().and_then(|w| w.get(&slug)).cloned() else { return };
@@ -1331,6 +1586,7 @@ impl AddonMakerApp {
                 }
                 FilesAction::Error(e) => self.toast(ctx, e, true),
             },
+            View::Picker(st) => self.picker(ui, ctx, st, actions),
             View::Home => {}
         }
         // Only put the view back if nothing replaced it meanwhile.
@@ -1534,68 +1790,76 @@ impl AddonMakerApp {
                     None => {}
                 }
             }
-            Dialog::ItemTemplate(pick) => {
-                use crate::templates::{tiers_of, GROUPS, TEMPLATES};
-                let icons: Vec<TextureId> = TEMPLATES.iter().map(|t| {
-                    let tier = if tiers_of(t).iter().any(|x| x.key == pick.tier) { pick.tier.clone() } else { "iron".into() };
-                    self.template_icon(ctx, t.key, &tier)
-                }).collect();
-                let screen = ctx.content_rect();
-                let width = (screen.width() - 80.0).clamp(420.0, 720.0);
-                let list_h = (screen.height() - 330.0).clamp(160.0, 430.0);
-                let mut create = false;
-                let title = format!("New item for {}", name_of(&pick.slug));
-                let resp = modal_w(ctx, "item_template", &title, width, |ui| {
-                    ui.label(RichText::new("Pick a template. It fills in the settings and a starting texture, and you can change everything after.").size(12.5).color(MUTED));
-                    ui.add_space(6.0);
-                    ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-                        for g in GROUPS {
-                            ui.label(RichText::new(g).size(12.5).strong().color(MUTED));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                                for (t, tex) in TEMPLATES.iter().zip(&icons).filter(|(t, _)| t.group == g) {
-                                    let r = template_tile(ui, t.name, *tex, pick.key == t.key).on_hover_text(t.about);
-                                    if r.clicked() {
-                                        pick.key = t.key.into();
+            Dialog::Manager(slug, which) => {
+                let addon = self.ws.as_ref().and_then(|w| w.get(slug)).cloned();
+                let Some(addon) = addon else {
+                    self.dialog = Dialog::None;
+                    return;
+                };
+                let ns = addon.meta.namespace.clone();
+                let defs: Vec<PartDef> = match which {
+                    Some(p) => addon.meta.parts(*p),
+                    None => addon
+                        .meta
+                        .parts(Part::Block)
+                        .into_iter()
+                        .chain(addon.meta.parts(Part::Entity))
+                        .collect(),
+                };
+                let texs: Vec<Option<TextureId>> = defs.iter().map(|d| addon.textures_of(d).first().and_then(|(_, p)| self.image(ctx, p)).map(|t| t.id())).collect();
+                let title = match which {
+                    Some(Part::Item) => "Items manager",
+                    Some(Part::Block) => "Block manager",
+                    Some(Part::Entity) => "Mob manager",
+                    Some(Part::Recipe) => "Recipe manager",
+                    None => "Drop item manager",
+                };
+                let resp = modal_w(ctx, "manager", title, 520.0, |ui| {
+                    if defs.is_empty() {
+                        ui.label(RichText::new("Nothing here yet.").color(MUTED));
+                    }
+                    ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        for (d, t) in defs.iter().zip(&texs) {
+                            if which.is_none() {
+                                let drops = match d {
+                                    PartDef::Block(b) => match b.drops.as_str() {
+                                        "item" => format!("drops {} to {} {}", b.drop_min, b.drop_max, b.drop_item),
+                                        "nothing" => "drops nothing".into(),
+                                        _ => "drops itself".into(),
+                                    },
+                                    PartDef::Entity(x) => {
+                                        let n = x.drops.iter().filter(|d| !d.item.trim().is_empty()).count();
+                                        if n == 0 { "drops nothing".into() } else { format!("drops {n} kinds of item") }
                                     }
-                                    if r.double_clicked() {
-                                        create = true;
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
+                                    _ => String::new(),
+                                };
+                                ui.label(RichText::new(drops).size(12.5).color(MUTED));
+                            }
+                            if part_row(ui, d, *t, &ns) {
+                                actions.push(Action::Edit(slug.clone(), d.part(), d.id().to_string()));
+                                keep = false;
+                            }
                         }
                     });
-                    ui.separator();
-                    if let Some(t) = crate::templates::find(&pick.key) {
-                        heading(ui, t.name, 16.0);
-                        ui.label(RichText::new(t.about).size(13.0).color(Color32::from_gray(210)));
-                        let tiers = tiers_of(t);
-                        if !tiers.is_empty() {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Material").color(MUTED));
-                                for tr in tiers {
-                                    let on = pick.tier == tr.key || (!tiers.iter().any(|x| x.key == pick.tier) && tr.key == "iron");
-                                    let label = if tr.key == "custom" { "Your own" } else { tr.name };
-                                    if ui.selectable_label(on, label).on_hover_text(if tr.key == "custom" { "Strong stats and a red texture for your own material. Set what repairs it in the editor." } else { "" }).clicked() {
-                                        pick.tier = tr.key.into();
-                                    }
-                                }
-                            });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if button(ui, Look::Filled, Some(Icon::Plus), "Add new", 0.0, 36.0).clicked() {
+                            return Some(true);
                         }
-                    }
-                    dialog_buttons(ui, "Create")
+                        if button(ui, Look::Ghost, None, "Close", 90.0, 36.0).clicked() {
+                            return Some(false);
+                        }
+                        None
+                    })
+                    .inner
                 });
-                if create || resp == Some(true) || (resp.is_none() && enter) {
-                    let mut def = crate::templates::build(&pick.key, &pick.tier);
-                    if crate::templates::tiers_of(crate::templates::find(&pick.key).unwrap()).iter().all(|t| t.key != pick.tier) {
-                        def = crate::templates::build(&pick.key, "iron");
+                match resp {
+                    Some(true) => {
+                        actions.push(Action::AddTo(slug.clone(), which.unwrap_or(Part::Block)));
+                        keep = false;
                     }
-                    actions.push(Action::AddItem(pick.slug.clone(), Box::new(def)));
-                    keep = false;
-                } else if resp == Some(false) {
-                    keep = false;
+                    Some(false) => keep = false,
+                    None => {}
                 }
             }
             Dialog::PickExport | Dialog::PickFor(_) => {
@@ -1881,20 +2145,61 @@ fn modal_w(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl Fn
         .inner
 }
 
-/// One template in the New item dialog: its picture and name.
-fn template_tile(ui: &mut Ui, name: &str, tex: TextureId, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 88.0), Sense::click());
-    let fill = if selected { Color32::from_rgb(58, 42, 22) } else if resp.hovered() { SURFACE2 } else { Color32::from_gray(30) };
-    ui.painter().rect_filled(rect, 10.0, fill);
-    let stroke = if selected { Stroke::new(2.0, ORANGE) } else { Stroke::new(1.0, Color32::from_gray(52)) };
-    ui.painter().rect_stroke(rect, 10.0, stroke, StrokeKind::Inside);
-    let img = Rect::from_center_size(pos2(rect.center().x, rect.top() + 30.0), vec2(40.0, 40.0));
-    egui::Image::new((tex, vec2(40.0, 40.0))).paint_at(ui, img);
-    fit_text(ui.painter(), pos2(rect.center().x, rect.bottom() - 16.0), egui::Align2::CENTER_CENTER, name, FontId::proportional(13.0), Color32::from_gray(225), rect.width() - 10.0);
+enum Tile {
+    /// A picture; true draws it as a 3D block.
+    Image(TextureId, bool),
+    Icon(Icon),
+}
+
+/// A Manage tile: a picture over its name, like the phone app's Manage screen.
+fn manage_tile(ui: &mut Ui, name: &str, tile: Tile) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(210.0, 118.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        p.rect_stroke(rect, 14.0, Stroke::new(2.0, ORANGE), StrokeKind::Inside);
     }
-    resp
+    let c = pos2(rect.center().x, rect.top() + 46.0);
+    match tile {
+        Tile::Image(t, true) => paint_block(p, t, c + vec2(0.0, 6.0), 44.0),
+        Tile::Image(t, false) => {
+            p.image(t, Rect::from_center_size(c, vec2(52.0, 52.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        Tile::Icon(i) => paint_icon(p, i, Rect::from_center_size(c, vec2(40.0, 40.0)), ORANGE),
+    }
+    fit_text(p, pos2(rect.center().x, rect.bottom() - 22.0), egui::Align2::CENTER_CENTER, name, FontId::proportional(15.5), TEXT, rect.width() - 14.0);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A Select item tile: a big picture and its name, like the phone app.
+fn pick_tile(ui: &mut Ui, name: &str, tex: TextureId, block: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 172.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
+    if resp.hovered() {
+        p.rect_stroke(rect, 14.0, Stroke::new(2.0, ORANGE), StrokeKind::Inside);
+    }
+    let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 124.0));
+    p.rect_filled(pic, 10.0, Color32::from_rgb(12, 12, 14));
+    if block {
+        paint_block(p, tex, pic.center() + vec2(0.0, 12.0), 80.0);
+    } else {
+        p.image(tex, Rect::from_center_size(pic.center(), vec2(88.0, 88.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    fit_text(p, pos2(rect.center().x, rect.bottom() - 20.0), egui::Align2::CENTER_CENTER, name, FontId::proportional(15.5), TEXT, rect.width() - 12.0);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A free id from a name: iron_sword, then iron_sword_2 and so on.
+fn free_id(a: &Addon, part: Part, name: &str) -> String {
+    let base = identifier(name);
+    let mut id = base.clone();
+    let mut n = 2;
+    while !base.is_empty() && a.meta.id_taken(part, &id, None) {
+        id = format!("{base}_{n}");
+        n += 1;
+    }
+    id
 }
 
 fn confirm(ctx: &egui::Context, id: &str, title: &str, text: &str, ok: &str) -> Option<bool> {
@@ -2220,6 +2525,7 @@ impl eframe::App for AddonMakerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::EntityDef;
     use crate::project::tests::{item, new, ws};
 
     #[test]
