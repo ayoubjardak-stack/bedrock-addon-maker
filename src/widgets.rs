@@ -53,6 +53,8 @@ pub enum Icon {
     Settings,
     Import,
     Save,
+    /// A four-point star, for the AI helper.
+    Sparkle,
 }
 
 pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
@@ -200,6 +202,23 @@ pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
                 p.line_segment([c + d * w * 0.28, c + d * w * 0.44], Stroke::new(3.0, color));
             }
             p.circle_stroke(c, w * 0.27, Stroke::new(2.4, color));
+        }
+        Icon::Sparkle => {
+            let star = |cx: f32, cy: f32, rr: f32| {
+                let k = rr * 0.28;
+                vec![
+                    at(cx, cy - rr), at(cx + k, cy - k), at(cx + rr, cy), at(cx + k, cy + k),
+                    at(cx, cy + rr), at(cx - k, cy + k), at(cx - rr, cy), at(cx - k, cy - k),
+                ]
+            };
+            // The star isn't convex, so it is filled as triangles from its middle.
+            for (cx, cy, rr) in [(0.42, 0.55, 0.4), (0.8, 0.2, 0.17)] {
+                let pts = star(cx, cy, rr);
+                for i in 0..pts.len() {
+                    let tri = vec![at(cx, cy), pts[i], pts[(i + 1) % pts.len()]];
+                    p.add(Shape::convex_polygon(tri, color, Stroke::NONE));
+                }
+            }
         }
         Icon::Save => {
             p.add(Shape::closed_line(vec![at(0.12, 0.12), at(0.72, 0.12), at(0.88, 0.28), at(0.88, 0.88), at(0.12, 0.88)], s));

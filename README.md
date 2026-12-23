@@ -31,6 +31,41 @@ The main screen follows a phone add-on maker layout, made for a wide PC window: 
 
 Files the app makes from a form are made again each time you save that form. Shared files (manifests, lang file, texture lists, `blocks.json`) are merged: your own entries in them are kept. Press **Edit as files** in an editor to stop using the form for a part and edit its files by hand.
 
+## AI
+
+### Make with AI (in the app)
+
+Press **Make with AI** on the Creator screen and describe what you want, like "a fire sword that sets mobs on fire, made from blaze rods". Claude (model `claude-opus-5-6`) makes it with the same tools the MCP server has, and you see each step as it happens. It works in the add-on you have open, or makes a new one.
+
+It needs a Claude API key. Put it in **Settings > AI helper**. The key is kept as plain text in the app's `config.json`. Each request costs a little on your Claude account. If the key field is empty, the app uses `ANTHROPIC_API_KEY` or a login saved with the `ant` CLI:
+
+```
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+The requests turn on Claude's server-side fallback (`fallbacks: "default"`), so if Claude declines a request, another model can answer it.
+
+### MCP server (for Claude Desktop and other AI apps)
+
+`addon-maker --mcp` runs the app as an MCP server over stdin and stdout, on the same workspace folder. Add it to Claude Desktop's `claude_desktop_config.json` (Settings > AI apps in the app shows this with the right path):
+
+```json
+{
+  "mcpServers": {
+    "addon-maker": {
+      "command": "C:\\path\\to\\addon-maker.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Tools: `list_addons`, `list_templates`, `create_addon`, `get_part`, `add_item`, `add_block`, `add_entity`, `add_recipe`, `edit_part`, `delete_part`, `set_texture`, `add_tick_function`, `set_pack`, `check_addon`, `export_addon`, `install_addon`. When the app is open, it shows the AI's changes by itself.
+
+### Skill
+
+`skill/bedrock-addon-maker/SKILL.md` tells an AI how to use these tools well: the order to call them, the templates and materials, and setting examples. Add it to Claude as a skill.
+
 Your work is saved in `Documents\Bedrock Addon Maker` (change it in Settings, or set `ADDON_MAKER_HOME`).
 
 ## Run on Windows
@@ -59,7 +94,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 cargo test
 ```
 
-The tests make add-ons in a temporary folder and check the manifests, every part's JSON, renaming parts, keeping files the app didn't make, scripts, loot tables, spawn rules, import of exported and hand-made packs, installing, the checker and the painter.
+The tests make add-ons in a temporary folder, run the MCP tools, drive Make with AI with scripted Claude replies (no key needed), and check the manifests, every part's JSON, renaming parts, keeping files the app didn't make, scripts, loot tables, spawn rules, import of exported and hand-made packs, installing, the checker and the painter.
 
 ## Layout of the code
 
@@ -76,5 +111,7 @@ The tests make add-ons in a temporary folder and check the manifests, every part
 - `src/art.rs`: pixel art made in code (grass block, icons, placeholders)
 - `src/widgets.rs`: colours, icons, buttons, code colouring, background pattern
 - `src/app.rs`: the window, tabs, details panel and dialogs
+- `src/mcp.rs`: the MCP server and its tools
+- `src/ai.rs`: Make with AI, which calls Claude with the MCP tools
 
 Not an official Minecraft product. Not approved by or connected to Mojang or Microsoft.

@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ai;
 mod app;
 mod art;
 mod check;
@@ -8,6 +9,7 @@ mod editor;
 mod files;
 mod import;
 mod install;
+mod mcp;
 mod painter;
 mod picker;
 mod project;
@@ -15,6 +17,15 @@ mod templates;
 mod widgets;
 
 fn main() -> eframe::Result {
+    // `addon-maker --mcp` runs the MCP server for AI apps instead of the window.
+    if std::env::args().any(|a| a == "--mcp") {
+        let (root, minecraft, author) = app::mcp_settings();
+        match project::Workspace::open(root) {
+            Ok(ws) => mcp::serve(ws, minecraft, author),
+            Err(e) => eprintln!("Couldn't open the workspace: {e}"),
+        }
+        return Ok(());
+    }
     let icon = art::iso_block(64);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

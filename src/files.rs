@@ -117,7 +117,7 @@ impl FilesView {
             if let Err(e) = std::fs::write(&path, p.px.png()) {
                 return FilesAction::Error(format!("Couldn't save: {e}"));
             }
-            p.dirty = false;
+            p.mark_saved();
         } else {
             if let Err(e) = std::fs::write(&path, &self.text) {
                 return FilesAction::Error(format!("Couldn't save: {e}"));

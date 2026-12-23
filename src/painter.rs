@@ -33,6 +33,8 @@ pub struct PixelPainter {
     pub mirror: bool,
     pub grid: bool,
     pub dirty: bool,
+    /// The pixels as they were last opened or saved, so undoing back to them isn't a change.
+    clean: Vec<Rgba>,
     stroking: bool,
     stroking_here: bool,
     last: Option<(usize, usize)>,
@@ -63,6 +65,7 @@ const PALETTE: [[u8; 3]; 18] = [
 impl PixelPainter {
     pub fn new(px: Pixels) -> Self {
         Self {
+            clean: px.data.clone(),
             px,
             undo: vec![],
             redo: vec![],
@@ -93,15 +96,21 @@ impl PixelPainter {
     pub fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.px.data, prev));
-            self.dirty = true;
+            self.dirty = self.px.data != self.clean;
         }
     }
 
     pub fn redo(&mut self) {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.px.data, next));
-            self.dirty = true;
+            self.dirty = self.px.data != self.clean;
         }
+    }
+
+    /// Call after the picture was written to disk.
+    pub fn mark_saved(&mut self) {
+        self.clean = self.px.data.clone();
+        self.dirty = false;
     }
 
     /// Replaces the picture (e.g. an imported png), scaled to the current size.
@@ -447,8 +456,10 @@ mod tests {
         assert!(p.px.data.iter().all(|c| *c == [255, 0, 0, 255]));
         p.undo();
         assert!(p.px.data.iter().all(|c| c[3] == 0));
+        assert!(!p.dirty, "undoing back to the opened picture is no change");
         p.redo();
         assert_eq!(p.px.get(3, 3), [255, 0, 0, 255]);
+        assert!(p.dirty);
         p.mirror = true;
         p.paint_at(0, 1, [0, 0, 255, 255]);
         assert_eq!(p.px.get(3, 1), [0, 0, 255, 255]);

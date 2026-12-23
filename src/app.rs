@@ -77,6 +77,16 @@ struct Config {
     minecraft: Option<PathBuf>,
     #[serde(default)]
     author: String,
+    /// The Claude API key for the AI helper. Kept in plain text in config.json.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    claude_key: String,
+}
+
+/// The workspace folder, Minecraft folder and author the app uses, for the MCP server.
+pub fn mcp_settings() -> (PathBuf, Option<PathBuf>, String) {
+    let config = Config::load();
+    let root = std::env::var_os("ADDON_MAKER_HOME").map(PathBuf::from).or_else(|| config.workspace.clone()).unwrap_or_else(crate::project::default_root);
+    (root, config.minecraft.clone(), config.author.clone())
 }
 
 fn config_path() -> PathBuf {
@@ -115,6 +125,15 @@ enum Dialog {
     Issues(String, Vec<Issue>),
     Message(String, String),
     Leave(Box<Action>),
+    /// The AI helper: what to make.
+    Ai(String),
+}
+
+/// The AI helper while it works, and what it did.
+struct AiRun {
+    rx: std::sync::mpsc::Receiver<crate::ai::Note>,
+    steps: Vec<String>,
+    end: Option<Result<String, String>>,
 }
 
 enum Action {
@@ -192,6 +211,10 @@ pub struct AddonMakerApp {
     showcase_pick: Option<String>,
     showcase_text: String,
     issue_counts: HashMap<String, (usize, f64)>,
+    ai: Option<AiRun>,
+    /// When the add-ons were last looked at on disk, and what they looked like, so changes
+    /// from the MCP server or the AI helper show up by themselves.
+    disk_check: (f64, u64),
 }
 
 fn load(ctx: &egui::Context, name: &str, px: &art::Pixels) -> TextureHandle {
@@ -248,9 +271,9 @@ impl AddonMakerApp {
         style(ctx);
         let tex = Tex {
             block: load(ctx, "block", &block_atlas()),
-            pickaxe: load(ctx, "pickaxe", &art::pickaxe_icon()),
-            chest: load(ctx, "chest", &art::chest_icon()),
-            showcase: load(ctx, "showcase", &art::showcase_icon()),
+            pickaxe: load(ctx, "pickaxe", &crate::templates::light(art::pickaxe_icon())),
+            chest: load(ctx, "chest", &crate::templates::light(art::chest_icon())),
+            showcase: load(ctx, "showcase", &crate::templates::light(art::showcase_icon())),
         };
         let mut config = Config::load();
         let root = std::env::var_os("ADDON_MAKER_HOME")
@@ -292,6 +315,100 @@ impl AddonMakerApp {
             showcase_pick: None,
             showcase_text: String::new(),
             issue_counts: HashMap::new(),
+            ai: None,
+            disk_check: (0.0, 0),
+        }
+    }
+
+    /// A number that changes when any add-on's addon.json changes on disk.
+    fn disk_print(&self) -> u64 {
+        let Some(ws) = &self.ws else { return 0 };
+        let mut h: u64 = 1469598103934665603;
+        let mut mix = |x: u64| h = (h ^ x).wrapping_mul(1099511628211);
+        if let Ok(rd) = std::fs::read_dir(ws.root.join("addons")) {
+            for e in rd.flatten() {
+                let f = e.path().join("addon.json");
+                if let Ok(m) = std::fs::metadata(&f) {
+                    let t = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
+                    mix(t ^ m.len());
+                    for b in e.file_name().to_string_lossy().bytes() {
+                        mix(b as u64);
+                    }
+                }
+            }
+        }
+        h
+    }
+
+    /// Reloads the add-ons when another program (the MCP server, the AI helper) changed them.
+    /// Only on the home screens, so nothing being edited is lost.
+    fn watch_disk(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if now - self.disk_check.0 < 2.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+            return;
+        }
+        let print = self.disk_print();
+        let changed = self.disk_check.0 > 0.0 && print != self.disk_check.1;
+        self.disk_check = (now, print);
+        if changed && matches!(self.view, View::Home) {
+            if let Some(ws) = self.ws.as_mut() {
+                let _ = ws.reload();
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    fn start_ai(&mut self, prompt: String) {
+        let Some(ws) = &self.ws else { return };
+        let addon = self.current_slug().and_then(|s| ws.get(&s).map(|a| a.slug.clone()));
+        let rx = crate::ai::start(
+            self.config.claude_key.clone(),
+            prompt,
+            addon,
+            ws.root.clone(),
+            self.config.minecraft.clone(),
+            self.config.author.clone(),
+        );
+        self.ai = Some(AiRun { rx, steps: vec![], end: None });
+    }
+
+    /// Takes in what the AI helper sent since the last frame.
+    fn poll_ai(&mut self, ctx: &egui::Context) {
+        let Some(run) = self.ai.as_mut() else { return };
+        let mut finished = false;
+        let mut got = false;
+        while let Ok(n) = run.rx.try_recv() {
+            got = true;
+            match n {
+                crate::ai::Note::Step(t) => run.steps.push(t),
+                crate::ai::Note::Done(t) => {
+                    run.end = Some(Ok(t));
+                    finished = true;
+                }
+                crate::ai::Note::Failed(t) => {
+                    run.end = Some(Err(t));
+                    finished = true;
+                }
+            }
+        }
+        if run.end.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if got {
+            if let Some(ws) = self.ws.as_mut() {
+                if matches!(self.view, View::Home) {
+                    let _ = ws.reload();
+                }
+            }
+            // A new add-on made by the helper becomes the current one.
+            if self.current_slug().is_none() {
+                self.selected = self.ws.as_ref().and_then(|w| w.addons.last().map(|a| a.slug.clone()));
+            }
+        }
+        if finished && !matches!(self.dialog, Dialog::Ai(_)) {
+            let ok = matches!(self.ai.as_ref().and_then(|r| r.end.as_ref()), Some(Ok(_)));
+            self.toast(ctx, if ok { "The AI helper is done" } else { "The AI helper stopped. Open it to see why." }, !ok);
         }
     }
 
@@ -678,7 +795,8 @@ impl AddonMakerApp {
         ui.add_space(8.0);
         // Material for tools, weapons and armor.
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Material for tools, weapons and armor:").color(MUTED));
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("Material:").color(MUTED)).on_hover_text("For tools, weapons and armor");
             for t in crate::templates::TOOL_TIERS.iter().map(|t| (t.key, t.name)).chain([("leather", "Leather"), ("chain", "Chainmail")]) {
                 let label = if t.0 == "custom" { "Your own" } else { t.1 };
                 if ui.selectable_label(st.tier == t.0, label).clicked() {
@@ -1093,6 +1211,9 @@ impl AddonMakerApp {
             if button(ui, Look::Filled, Some(Icon::Plus), "New item", 120.0, 38.0).on_hover_text("Open Select item to add an item").clicked() {
                 actions.push(Action::AddTo(slug.clone(), Part::Item));
             }
+            if button(ui, Look::Outline, Some(Icon::Sparkle), "Make with AI", 0.0, 38.0).on_hover_text("Describe what you want and Claude makes it").clicked() {
+                actions.push(Action::Dialog(Dialog::Ai(String::new())));
+            }
             for (part, icon) in [(Part::Block, Icon::Grid), (Part::Entity, Icon::Pencil), (Part::Recipe, Icon::List)] {
                 if button(ui, Look::Outline, Some(icon), part.name(), 96.0, 38.0).clicked() {
                     actions.push(Action::AddTo(slug.clone(), part));
@@ -1278,6 +1399,10 @@ impl AddonMakerApp {
             ui.add_space(22.0);
             if button(ui, Look::Filled, Some(Icon::Gear), "Create new addon", 232.0, 44.0).on_hover_text("You name it when you export").clicked() {
                 actions.push(Action::NewAddonNow);
+            }
+            ui.add_space(10.0);
+            if button(ui, Look::Outline, Some(Icon::Sparkle), "Make with AI", 232.0, 42.0).on_hover_text("Describe an add-on and Claude makes it").clicked() {
+                actions.push(Action::Dialog(Dialog::Ai(String::new())));
             }
             ui.add_space(10.0);
             if self.folder.is_none() && button(ui, Look::Ghost, Some(Icon::FolderPlus), "Create new folder", 232.0, 42.0).clicked() {
@@ -1572,6 +1697,35 @@ impl AddonMakerApp {
                 }
             });
             ui.label(RichText::new("Used for new add-ons and their namespace.").size(12.5).color(MUTED));
+            section(ui, "AI helper");
+            ui.label(RichText::new("Make with AI uses Claude. It needs a Claude API key from platform.claude.com, and each request costs a little on that account.").color(MUTED));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Claude API key").color(MUTED));
+                let r = ui.add(TextEdit::singleline(&mut self.config.claude_key).password(true).hint_text("sk-ant-...").desired_width(320.0));
+                if r.lost_focus() || r.changed() {
+                    self.config.save();
+                }
+                if !self.config.claude_key.is_empty() && button(ui, Look::Ghost, None, "Remove", 0.0, 30.0).clicked() {
+                    self.config.claude_key.clear();
+                    self.config.save();
+                }
+            });
+            let env = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+            let note = if env && self.config.claude_key.is_empty() {
+                "Using the ANTHROPIC_API_KEY set on this PC.".to_string()
+            } else {
+                format!("The key is kept as plain text in this app's settings file on this PC. Model: {}.", crate::ai::MODEL)
+            };
+            ui.label(RichText::new(note).size(12.5).color(MUTED));
+            section(ui, "AI apps (MCP)");
+            ui.label(RichText::new("Other AI apps, like Claude Desktop, can use this app as an MCP server. Add this to their MCP settings:").color(MUTED));
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "addon-maker.exe".into());
+            let mut cfg = serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "addon-maker": { "command": exe, "args": ["--mcp"] } } })).unwrap_or_default();
+            ui.add(TextEdit::multiline(&mut cfg).font(FontId::monospace(12.5)).desired_width(f32::INFINITY).desired_rows(7));
+            if button(ui, Look::Ghost, Some(Icon::Code), "Copy", 0.0, 32.0).clicked() {
+                ui.ctx().copy_text(cfg.clone());
+                self.toast(ctx, "Copied", false);
+            }
             section(ui, "About");
             ui.label(RichText::new(format!("Addon Maker for Minecraft Bedrock {}", env!("CARGO_PKG_VERSION"))).color(TEXT));
             ui.label(RichText::new("Not an official Minecraft product. Not approved by or connected to Mojang or Microsoft.").size(12.5).color(MUTED));
@@ -1626,7 +1780,7 @@ impl AddonMakerApp {
                                                 tex_error = Some(e.to_string());
                                             }
                                         }
-                                        painter.dirty = false;
+                                        painter.mark_saved();
                                     }
                                 }
                                 ed.old_id = Some(new_id);
@@ -2094,6 +2248,108 @@ impl AddonMakerApp {
                         .then_some(false)
                 });
                 if resp.is_some() || enter {
+                    keep = false;
+                }
+            }
+            Dialog::Ai(prompt) => {
+                let target = self.current_slug().map(|s| name_of(&s));
+                let has_key = !self.config.claude_key.trim().is_empty() || std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+                let mut start = false;
+                let mut reset = false;
+                let mut close = false;
+                let run = self.ai.as_ref();
+                let busy = run.is_some_and(|r| r.end.is_none());
+                modal_w(ctx, "ai", "Make with AI", 560.0, |ui| {
+                    match run {
+                        None => {
+                            ui.label(RichText::new("Describe what you want, in your own words. Claude makes it with this app's tools.").color(MUTED));
+                            ui.add_space(6.0);
+                            let r = ui.add(
+                                TextEdit::multiline(prompt)
+                                    .hint_text("Like: a fire sword that sets mobs on fire, made from blaze rods and diamonds")
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(vec2(10.0, 8.0)),
+                            );
+                            if ui.memory(|m| m.focused().is_none()) {
+                                r.request_focus();
+                            }
+                            ui.add_space(4.0);
+                            let where_to = match &target {
+                                Some(n) => format!("It goes into {n}."),
+                                None => "It makes a new add-on.".to_string(),
+                            };
+                            ui.label(RichText::new(where_to).size(12.5).color(MUTED));
+                            if !has_key {
+                                ui.label(RichText::new("Add your Claude API key in Settings, under AI helper, first. Using it costs a little on your Claude account.").size(12.5).color(ORANGE));
+                            }
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let ready = !prompt.trim().is_empty();
+                                if ui.add_enabled_ui(ready, |ui| button(ui, Look::Filled, Some(Icon::Sparkle), "Make it", 120.0, 36.0)).inner.clicked() {
+                                    start = true;
+                                }
+                                if button(ui, Look::Ghost, None, "Cancel", 90.0, 36.0).clicked() {
+                                    close = true;
+                                }
+                            });
+                        }
+                        Some(r) => {
+                            if r.steps.is_empty() && busy {
+                                ui.label(RichText::new("Reading the templates...").color(MUTED));
+                            }
+                            ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                                for st in &r.steps {
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                        paint_icon(ui.painter(), Icon::Check, rect, ORANGE);
+                                        ui.label(RichText::new(st).color(TEXT));
+                                    });
+                                }
+                            });
+                            ui.add_space(6.0);
+                            match &r.end {
+                                None => {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Spinner::new().color(ORANGE));
+                                        ui.label(RichText::new("Working. You can hide this and keep going.").color(MUTED));
+                                    });
+                                }
+                                Some(Ok(t)) => {
+                                    ui.add(egui::Label::new(RichText::new(t.trim()).color(Color32::from_gray(225))).wrap());
+                                }
+                                Some(Err(e)) => {
+                                    ui.add(egui::Label::new(RichText::new(e.as_str()).color(DANGER)).wrap());
+                                }
+                            }
+                            ui.add_space(8.0);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if busy {
+                                    if button(ui, Look::Filled, None, "Hide", 90.0, 36.0).clicked() {
+                                        close = true;
+                                    }
+                                } else {
+                                    if button(ui, Look::Filled, None, "Done", 90.0, 36.0).clicked() {
+                                        reset = true;
+                                        close = true;
+                                    }
+                                    if button(ui, Look::Ghost, Some(Icon::Sparkle), "Make something else", 0.0, 36.0).clicked() {
+                                        reset = true;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    None
+                });
+                if start {
+                    let text = std::mem::take(prompt);
+                    self.start_ai(text);
+                }
+                if reset {
+                    self.ai = None;
+                }
+                if close {
                     keep = false;
                 }
             }
@@ -2586,6 +2842,8 @@ impl eframe::App for AddonMakerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut actions = vec![];
+        self.poll_ai(&ctx);
+        self.watch_disk(&ctx);
 
         // Files dropped on the window: a png goes into the open painter, packs are imported.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());

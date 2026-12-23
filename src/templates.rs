@@ -996,6 +996,77 @@ fn icon_colors(item: &ItemDef) -> [Rgba; 3] {
 pub fn icon(item: &ItemDef) -> Pixels {
     let map = icon_map(&item.template);
     if map.is_empty() {
+        return icon_flat(item);
+    }
+    light(icon_flat(item))
+}
+
+/// Gives a flat drawing depth: the black outline takes a dark shade of the colour next to it,
+/// edges facing the light (top left) get brighter and edges away from it get darker, and
+/// shiny parts get a small highlight. This makes the drawings look less flat.
+pub fn light(src: Pixels) -> Pixels {
+    let (w, h) = (src.w, src.h);
+    let mut out = src.clone();
+    let at = |x: i32, y: i32| -> Option<Rgba> {
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+            return None;
+        }
+        let p = src.get(x as usize, y as usize);
+        (p[3] > 0).then_some(p)
+    };
+    let is_outline = |p: Rgba| p[0] < 40 && p[1] < 40 && p[2] < 40;
+    let lum = |p: Rgba| p[0] as f32 * 0.3 + p[1] as f32 * 0.59 + p[2] as f32 * 0.11;
+    let scale = |p: Rgba, f: f32| -> Rgba {
+        [(p[0] as f32 * f).clamp(0.0, 255.0) as u8, (p[1] as f32 * f).clamp(0.0, 255.0) as u8, (p[2] as f32 * f).clamp(0.0, 255.0) as u8, p[3]]
+    };
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let Some(p) = at(x, y) else { continue };
+            if is_outline(p) {
+                // Outline: a very dark version of the colours it borders.
+                let mut sum = [0u32; 3];
+                let mut n = 0;
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if let Some(q) = at(x + dx, y + dy).filter(|q| !is_outline(*q)) {
+                        for k in 0..3 {
+                            sum[k] += q[k] as u32;
+                        }
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    let avg = [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255];
+                    let d = scale(avg, 0.2);
+                    out.set(x as usize, y as usize, [d[0].max(14), d[1].max(12), d[2].max(14), 255]);
+                }
+                continue;
+            }
+            let open = |dx: i32, dy: i32| at(x + dx, y + dy).is_none_or(is_outline);
+            let mut f = 1.0;
+            if open(-1, 0) || open(0, -1) {
+                f *= 1.16; // facing the light
+            }
+            if open(1, 0) || open(0, 1) {
+                f *= 0.84; // in shadow
+            }
+            if open(-1, -1) && !open(1, 1) && lum(p) > 150.0 {
+                f *= 1.08;
+            }
+            let mut q = scale(p, f);
+            // A white glint on the brightest corner pixels.
+            if open(-1, 0) && open(0, -1) && lum(p) > 170.0 {
+                q = [q[0].saturating_add(40), q[1].saturating_add(40), q[2].saturating_add(40), q[3]];
+            }
+            out.set(x as usize, y as usize, q);
+        }
+    }
+    out
+}
+
+/// The drawing in flat colours, before `light`.
+fn icon_flat(item: &ItemDef) -> Pixels {
+    let map = icon_map(&item.template);
+    if map.is_empty() {
         let seed = if item.id.is_empty() { &item.display_name } else { &item.id };
         return crate::art::item_placeholder(seed);
     }
@@ -1047,7 +1118,7 @@ pub const LIBRARY_COLORS: [(&str, [Rgba; 3]); 6] = [
 /// Draws one of the maps above in the given colours.
 pub fn draw(key: &str, colors: [Rgba; 3]) -> Pixels {
     let it = ItemDef { template: key.into(), id: key.into(), ..Default::default() };
-    let mut p = icon(&it);
+    let mut p = icon_flat(&it);
     let base = icon_colors(&it);
     // Swap the default colours for the wanted ones.
     for px in p.data.iter_mut() {
@@ -1061,7 +1132,7 @@ pub fn draw(key: &str, colors: [Rgba; 3]) -> Pixels {
             }
         }
     }
-    p
+    light(p)
 }
 
 /// Every drawn item texture, in several materials, for the editor's texture library.
@@ -1234,3 +1305,4 @@ mod library_tests {
         }
     }
 }
+
