@@ -14,6 +14,8 @@ pub enum Make {
     Throw(&'static str, &'static str, &'static str),
     /// Golden food: shiny, can always be eaten.
     GoldenFood,
+    /// An item from one of the extra drawings: drawing key and name.
+    Drawn(&'static str, &'static str),
     /// All four armor pieces of one material.
     ArmorSet(&'static str),
     Block(&'static str),
@@ -46,9 +48,26 @@ pub fn catalog() -> Vec<Category> {
     use Make::*;
     let mut items = from_templates("Other");
     items.retain(|x| x.make != Item("blank"));
+    for (key, name, about) in [
+        ("ingot", "Ingot", "A metal bar to craft with."),
+        ("nugget", "Nugget", "A small piece of metal."),
+        ("gem", "Gem", "A cut gem, like a diamond."),
+        ("dust", "Dust", "A pile of powder, like redstone."),
+        ("orb", "Orb", "A shiny magic orb."),
+        ("coin", "Coin", "A coin, for trading or collecting."),
+        ("ring", "Ring", "A ring with a gem."),
+        ("key", "Key", "A key, for maps and quests."),
+        ("stick", "Stick", "A handle to craft tools with."),
+        ("wand", "Magic wand", "A shiny wand you hold like a tool."),
+    ] {
+        items.push(e(name, about, Drawn(key, name)));
+    }
     items.push(e("Blank item", "An empty item to set up yourself.", Item("blank")));
     let mut foods = from_templates("Food and drink");
     foods.push(e("Golden food", "Shiny food you can eat even when full, like a golden apple.", GoldenFood));
+    foods.push(e("Bread", "Fills 5 hunger points.", Drawn("bread", "Bread")));
+    foods.push(e("Carrot", "A quick snack.", Drawn("carrot", "Carrot")));
+    foods.push(e("Steak", "Cooked meat that fills 8 hunger points.", Drawn("steak", "Steak")));
     vec![
         Category { name: "Combat", entries: from_templates("Weapons") },
         Category { name: "Tools", entries: from_templates("Tools") },
@@ -143,6 +162,44 @@ pub fn item(make: &Make, tier: &str) -> Option<ItemDef> {
             it.display_name = (*name).into();
             if *icon == "xp_bottle" {
                 it.max_stack = 64;
+            }
+            it
+        }
+        Make::Drawn(key, name) => {
+            let base = match *key {
+                "bread" | "carrot" | "steak" => "food",
+                "wand" => "blank",
+                _ => "material",
+            };
+            let mut it = templates::build(base, "");
+            it.template = (*key).into();
+            it.display_name = (*name).into();
+            match *key {
+                "bread" => {
+                    it.nutrition = 5;
+                    it.saturation = 0.6;
+                }
+                "carrot" => {
+                    it.nutrition = 3;
+                    it.saturation = 0.6;
+                }
+                "steak" => {
+                    it.nutrition = 8;
+                    it.saturation = 0.8;
+                }
+                "wand" => {
+                    it.max_stack = 1;
+                    it.hand_equipped = true;
+                    it.glint = true;
+                    it.category = "equipment".into();
+                }
+                "orb" => it.glint = true,
+                "ring" => {
+                    it.glint = true;
+                    it.max_stack = 16;
+                }
+                "key" | "coin" => it.max_stack = 16,
+                _ => {}
             }
             it
         }
@@ -488,7 +545,7 @@ fn mob_face(def: &EntityDef) -> Pixels {
 
 pub fn picture(make: &Make, tier: &str) -> Pic {
     match make {
-        Make::Item(_) | Make::Throw(..) | Make::GoldenFood => {
+        Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) => {
             let mut it = item(make, tier).unwrap_or_default();
             it.id = it.template.clone();
             Pic::Flat(templates::icon(&it))
@@ -532,7 +589,7 @@ mod tests {
             for en in &cat.entries {
                 let _ = picture(&en.make, "diamond");
                 match &en.make {
-                    Make::Item(_) | Make::Throw(..) | Make::GoldenFood => {
+                    Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) => {
                         let mut it = item(&en.make, "diamond").unwrap();
                         it.id = "x".into();
                         if it.display_name.is_empty() {

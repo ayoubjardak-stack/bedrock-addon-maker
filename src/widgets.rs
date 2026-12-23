@@ -22,6 +22,7 @@ pub fn orange_a(a: u8) -> Color32 {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[allow(dead_code)]
 pub enum Icon {
     Menu,
     Export,

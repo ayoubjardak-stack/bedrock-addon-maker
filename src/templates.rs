@@ -734,6 +734,240 @@ fn icon_map(key: &str) -> &'static [&'static str] {
             "................",
             "................",
         ],
+        "ingot" => &[
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "......oooooooo..",
+            ".....ollllllmo..",
+            "....ollmmmmmdo..",
+            "...ollmmmmmddo..",
+            "..ollmmmmmmdo...",
+            "..ommmmmmmddo...",
+            "..oddddddddo....",
+            "..ooooooooo.....",
+            "................",
+            "................",
+            "................",
+        ],
+        "nugget" => &[
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            ".......ooo......",
+            "......ollmo.....",
+            ".....olmmmdo....",
+            "....oolmmddoo...",
+            "...olmmoddolmo..",
+            "...ommdo.oomdo..",
+            "....oddo..odo...",
+            ".....oo....o....",
+            "................",
+            "................",
+            "................",
+        ],
+        "gem" => &[
+            "................",
+            "................",
+            "................",
+            ".....oooooo.....",
+            "....ollllmmo....",
+            "...olllmmmmdo...",
+            "..oommmmmmmddo..",
+            "..olmmmmmmmmdo..",
+            "...olmmmmmmdo...",
+            "....olmmmmdo....",
+            ".....olmmdo.....",
+            "......oldo......",
+            ".......oo.......",
+            "................",
+            "................",
+            "................",
+        ],
+        "stick" => &[
+            "................",
+            "................",
+            "............oo..",
+            "...........oBo..",
+            "..........oBbo..",
+            ".........oBbo...",
+            "........oBbo....",
+            ".......oBbo.....",
+            "......oBbo......",
+            ".....oBbo.......",
+            "....oBbo........",
+            "...oBbo.........",
+            "...obo..........",
+            "....o...........",
+            "................",
+            "................",
+        ],
+        "dust" => &[
+            "................",
+            "................",
+            "................",
+            "................",
+            "................",
+            "........o.......",
+            ".......olo......",
+            "......olmmo.....",
+            ".....olmmmdo....",
+            "....olmmmmmdo...",
+            "...olmmmmmmmdo..",
+            "..oddddddddddo..",
+            "..oooooooooooo..",
+            "................",
+            "................",
+            "................",
+        ],
+        "key" => &[
+            "................",
+            "................",
+            "................",
+            "..oooo..........",
+            ".ollmmo.........",
+            ".olooddo........",
+            ".omo.omo........",
+            ".odoodmooooooo..",
+            "..oddmmmmmmmmdo.",
+            "...oooooooodmdo.",
+            "..........oddo..",
+            "..........omdo..",
+            "...........oo...",
+            "................",
+            "................",
+            "................",
+        ],
+        "coin" => &[
+            "................",
+            "................",
+            "................",
+            ".....oooooo.....",
+            "....ollllmmo....",
+            "...ollmmmmmdo...",
+            "...olmlllmmdo...",
+            "...olmlmmmmdo...",
+            "...olmlmmmmdo...",
+            "...olmmlllmdo...",
+            "...ommmmmmddo...",
+            "....oddddddo....",
+            ".....oooooo.....",
+            "................",
+            "................",
+            "................",
+        ],
+        "ring" => &[
+            "................",
+            "................",
+            ".......oo.......",
+            "......owwo......",
+            ".....owrrwo.....",
+            "......owwo......",
+            ".....oommoo.....",
+            "....olmoodmo....",
+            "...olmo..odmo...",
+            "...omo....omo...",
+            "...odmo..ommo...",
+            "....odmoommo....",
+            ".....oddddo.....",
+            "......oooo......",
+            "................",
+            "................",
+        ],
+        "wand" => &[
+            "............o...",
+            "..........o.w.o.",
+            "...........owo..",
+            "..........owwwo.",
+            "...........owo..",
+            "..........ohoo..",
+            ".........ohHo...",
+            "........ohHo....",
+            ".......ohHo.....",
+            "......ohHo......",
+            ".....ohHo.......",
+            "....ohHo........",
+            "...ohHo.........",
+            "..ohHo..........",
+            "..oHo...........",
+            "...o............",
+        ],
+        "orb" => &[
+            "................",
+            "................",
+            "................",
+            ".....oooooo.....",
+            "....owlmmmmo....",
+            "...owllmmmmdo...",
+            "...ollmmmmmdo...",
+            "...olmmmmmmdo...",
+            "...ommmmmmmdo...",
+            "...ommmmmmddo...",
+            "....oddddddo....",
+            ".....oooooo.....",
+            "................",
+            "................",
+            "................",
+            "................",
+        ],
+        "bread" => &[
+            "................",
+            "................",
+            "................",
+            "................",
+            "......oooooo....",
+            "....ooBBBBBBoo..",
+            "...oBBhBBhBBBbo.",
+            "..oBhBBhBBhBBbo.",
+            ".oBBBhBBhBBBbbo.",
+            ".obBBBBBBBBbbo..",
+            ".obbbbbbbbbbo...",
+            "..oooooooooo....",
+            "................",
+            "................",
+            "................",
+            "................",
+        ],
+        "carrot" => &[
+            "................",
+            "...........o.o..",
+            "..........okoko.",
+            "...........okko.",
+            "..........oooko.",
+            ".........orroo..",
+            "........orrRo...",
+            ".......orrRo....",
+            "......orrRo.....",
+            ".....orrRo......",
+            "....orrRo.......",
+            "...orRRo........",
+            "...oRRo.........",
+            "...ooo..........",
+            "................",
+            "................",
+        ],
+        "steak" => &[
+            "................",
+            "................",
+            "................",
+            ".....oooooo.....",
+            "....orrrrrRoo...",
+            "...orwrrrrrRRo..",
+            "..orrwwrrrrrRo..",
+            "..orrrrrrrrRRo..",
+            "..oRrrrrrrRRoo..",
+            "...oRRrrRRRo....",
+            "....oooRRRo.ooo.",
+            ".......oooowwwo.",
+            "..........owwo..",
+            "...........oo...",
+            "................",
+            "................",
+        ],
         _ => &[],
     }
 }
@@ -750,6 +984,10 @@ fn icon_colors(item: &ItemDef) -> [Rgba; 3] {
         "xp_bottle" => [c(120, 230, 90), c(200, 255, 170), c(50, 140, 40)],
         "wind_charge" => [c(170, 190, 235), c(230, 240, 255), c(100, 120, 180)],
         "golden_food" => TOOL_TIERS[3].colors,
+        "gem" => TOOL_TIERS[4].colors,
+        "dust" => LIBRARY_COLORS[0].1,
+        "orb" => LIBRARY_COLORS[3].1,
+        "coin" | "ring" | "key" | "nugget" => TOOL_TIERS[3].colors,
         _ => TOOL_TIERS[2].colors,
     }
 }
@@ -780,12 +1018,74 @@ pub fn icon(item: &ItemDef) -> Pixels {
                 'R' => c(140, 20, 24),
                 'b' => c(130, 86, 44),
                 'B' => c(176, 126, 74),
+                'k' => c(70, 160, 50),
                 _ => continue,
             };
+            // A little grain, like hand-painted pixel art.
+            let n = (x * 7 + y * 13 + (x * y) % 5) % 9;
+            let f = match ch {
+                'o' | 'w' | 's' => 1.0,
+                _ => [0.94, 1.0, 1.05, 0.97, 1.0, 1.03, 0.96, 1.0, 1.02][n],
+            };
+            let col = [((col[0] as f32) * f).min(255.0) as u8, ((col[1] as f32) * f).min(255.0) as u8, ((col[2] as f32) * f).min(255.0) as u8, 255];
             p.set(x, y, col);
         }
     }
     p
+}
+
+/// Extra material colours for the texture library.
+pub const LIBRARY_COLORS: [(&str, [Rgba; 3]); 6] = [
+    ("Ruby", [[214, 48, 49, 255], [255, 118, 117, 255], [120, 20, 24, 255]]),
+    ("Sapphire", [[40, 90, 220, 255], [120, 170, 255, 255], [16, 40, 120, 255]]),
+    ("Emerald", [[30, 190, 90, 255], [120, 245, 160, 255], [10, 100, 45, 255]]),
+    ("Amethyst", [[150, 90, 220, 255], [205, 160, 255, 255], [80, 40, 140, 255]]),
+    ("Copper", [[212, 110, 60, 255], [245, 160, 110, 255], [130, 60, 30, 255]]),
+    ("Obsidian", [[50, 30, 70, 255], [100, 70, 140, 255], [20, 10, 30, 255]]),
+];
+
+/// Draws one of the maps above in the given colours.
+pub fn draw(key: &str, colors: [Rgba; 3]) -> Pixels {
+    let it = ItemDef { template: key.into(), id: key.into(), ..Default::default() };
+    let mut p = icon(&it);
+    let base = icon_colors(&it);
+    // Swap the default colours for the wanted ones.
+    for px in p.data.iter_mut() {
+        for (i, b) in base.iter().enumerate() {
+            let close = (0..3).all(|k| (px[k] as i32 - b[k] as i32).abs() <= 30);
+            if close && px[3] > 0 {
+                let f = (px[0] as f32 + px[1] as f32 + px[2] as f32 + 1.0) / (b[0] as f32 + b[1] as f32 + b[2] as f32 + 1.0);
+                let c0 = colors[i];
+                *px = [((c0[0] as f32) * f).min(255.0) as u8, ((c0[1] as f32) * f).min(255.0) as u8, ((c0[2] as f32) * f).min(255.0) as u8, 255];
+                break;
+            }
+        }
+    }
+    p
+}
+
+/// Every drawn item texture, in several materials, for the editor's texture library.
+pub fn library() -> Vec<(String, Pixels)> {
+    let mut out = vec![];
+    let material_maps = ["ingot", "nugget", "gem", "dust", "orb", "coin", "ring", "key"];
+    let tool_maps = ["sword", "pickaxe", "axe", "shovel", "hoe", "dagger", "spear", "paxel", "helmet", "chestplate", "leggings", "boots"];
+    let names: Vec<(&str, [Rgba; 3])> = TOOL_TIERS
+        .iter()
+        .filter(|t| t.key != "custom")
+        .map(|t| (t.name, t.colors))
+        .chain(LIBRARY_COLORS.iter().map(|(n, c)| (*n, *c)))
+        .collect();
+    for (n, col) in &names {
+        for k in material_maps.iter().chain(tool_maps.iter()) {
+            out.push((format!("{n} {k}"), draw(k, *col)));
+        }
+    }
+    let fixed = ["mace", "trident", "shears", "bow", "crossbow", "throwable", "egg", "pearl", "xp_bottle", "wind_charge", "food", "golden_food", "meal", "drink", "fuel", "stick", "wand", "bread", "carrot", "steak"];
+    for k in fixed {
+        let it = ItemDef { template: k.into(), id: k.into(), ..Default::default() };
+        out.push((k.replace('_', " "), icon(&it)));
+    }
+    out
 }
 
 /// The worn armor texture (64x32 layout used by vanilla armor), in the tier's colours.
@@ -896,6 +1196,7 @@ mod sheet {
         for (i, tp) in super::TEMPLATES.iter().enumerate() {
             let it = super::build(tp.key, "diamond");
             let px = super::icon(&crate::content::ItemDef { id: tp.key.into(), ..it });
+            let _ = &px;
             let (ox, oy) = ((i % cols) * 18 * s, (i / cols) * 18 * s);
             for y in 0..16 * s {
                 for x in 0..16 * s {
@@ -905,5 +1206,31 @@ mod sheet {
             }
         }
         std::fs::write(out, big.png()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    #[test]
+    fn library_has_many_textures() {
+        let lib = super::library();
+        assert!(lib.len() > 150, "{}", lib.len());
+        assert!(lib.iter().all(|(_, p)| p.w == 16 && p.h == 16 && p.data.iter().any(|c| c[3] > 0)));
+        if let Ok(out) = std::env::var("LIB_SHEET") {
+            let s = 5;
+            let cols = 20;
+            let rows = lib.len().div_ceil(cols);
+            let mut big = crate::art::Pixels::new(cols * 18 * s, rows * 18 * s);
+            for (i, (_, px)) in lib.iter().enumerate() {
+                let (ox, oy) = ((i % cols) * 18 * s, (i / cols) * 18 * s);
+                for y in 0..16 * s {
+                    for x in 0..16 * s {
+                        let c = px.get(x / s, y / s);
+                        big.set(ox + x, oy + y, if c[3] == 0 { [50, 50, 50, 255] } else { c });
+                    }
+                }
+            }
+            std::fs::write(out, big.png()).unwrap();
+        }
     }
 }

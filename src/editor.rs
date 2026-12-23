@@ -38,6 +38,10 @@ pub struct PartEditor {
     pub geo_bones: Vec<String>,
     pub geo_size: [u32; 2],
     pub error: Option<String>,
+    /// The texture library is showing in place of the canvas.
+    pub library_open: bool,
+    library: Vec<(String, egui::TextureHandle, art::Pixels)>,
+    library_search: String,
 }
 
 fn placeholder(def: &PartDef, label: &str) -> art::Pixels {
@@ -65,6 +69,9 @@ impl PartEditor {
             geo_bones: vec![],
             geo_size: [64, 64],
             error: None,
+            library_open: false,
+            library: vec![],
+            library_search: String::new(),
         };
         if let PartDef::Entity(x) = &e.draft {
             if x.model == "custom" {
@@ -187,7 +194,11 @@ impl PartEditor {
                 if self.right_tab < self.painters.len() {
                     let is_quad = matches!(&self.draft, PartDef::Entity(e) if e.model != "custom");
                     let guides = if is_quad { quadruped_guides() } else { vec![] };
-                    ui.horizontal(|ui| {
+                    let has_library = matches!(self.draft, PartDef::Item(_) | PartDef::Block(_)) && self.painters[self.right_tab].0 != "Worn";
+                    ui.horizontal_wrapped(|ui| {
+                        if has_library && button(ui, if self.library_open { Look::Filled } else { Look::Outline }, Some(Icon::Grid), "Library", 0.0, 32.0).on_hover_text("Start from one of the drawn textures").clicked() {
+                            self.library_open = !self.library_open;
+                        }
                         if button(ui, Look::Ghost, Some(Icon::Import), "Import png", 0.0, 32.0).clicked() {
                             if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png"]).pick_file() {
                                 match std::fs::read(&path).ok().and_then(|b| art::Pixels::from_png(&b)) {
@@ -222,7 +233,14 @@ impl PartEditor {
                     });
                     ui.add_space(6.0);
                     let tab_i = self.right_tab;
-                    self.painters[tab_i].1.ui(ui, &guides);
+                    if self.library_open && has_library {
+                        if let Some(px) = self.library_ui(ui) {
+                            self.painters[tab_i].1.replace_with(px);
+                            self.library_open = false;
+                        }
+                    } else {
+                        self.painters[tab_i].1.ui(ui, &guides);
+                    }
                 } else {
                     let files = self.preview_files(&ns);
                     if self.json_file >= files.len() {
@@ -341,6 +359,50 @@ impl PartEditor {
         if before_id != *id {
             self.id_edited = true;
         }
+    }
+
+    /// The texture library: every drawn texture, to start from. Returns the picked one.
+    fn library_ui(&mut self, ui: &mut Ui) -> Option<art::Pixels> {
+        if self.library.is_empty() {
+            let mut all = templates::library();
+            for look in ["log", "glass", "leaves", "ice", "ore", "glowing"] {
+                all.push((format!("{look} block side"), crate::picker::block_face(look, look, "Sides")));
+                if look == "log" {
+                    all.push(("log block top".into(), crate::picker::block_face(look, look, "Top")));
+                }
+            }
+            all.push(("grass block top".into(), art::grass_top()));
+            all.push(("grass block side".into(), art::grass_side()));
+            self.library = all
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, px))| {
+                    let tex = ui.ctx().load_texture(format!("lib{i}"), egui::ColorImage::from_rgba_unmultiplied([px.w, px.h], &px.flat()), egui::TextureOptions::NEAREST);
+                    (name, tex, px)
+                })
+                .collect();
+        }
+        ui.label(RichText::new(format!("{} drawn textures. Click one to start from it; you can still paint over it.", self.library.len())).color(MUTED));
+        ui.add(TextEdit::singleline(&mut self.library_search).hint_text("Search, like diamond or sword").desired_width(f32::INFINITY));
+        let q = self.library_search.trim().to_lowercase();
+        let mut picked = None;
+        ScrollArea::vertical().id_salt("library").max_height(ui.available_height() - 60.0).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (name, tex, px) in &self.library {
+                    if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                        continue;
+                    }
+                    let (r, resp) = ui.allocate_exact_size(vec2(64.0, 64.0), egui::Sense::click());
+                    ui.painter().rect_filled(r, 8.0, if resp.hovered() { Color32::from_gray(60) } else { Color32::from_rgb(34, 37, 46) });
+                    ui.painter().image(tex.id(), r.shrink(8.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    if resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        picked = Some(px.clone());
+                    }
+                }
+            });
+        });
+        picked
     }
 
     /// The item editor, laid out as cards like the phone app's Create Weapon screen.

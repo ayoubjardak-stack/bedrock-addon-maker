@@ -96,6 +96,8 @@ impl Config {
 
 enum Dialog {
     None,
+    /// The old "name it first" dialog, kept for later.
+    #[allow(dead_code)]
     NewAddon(NewAddon),
     NewFolder(String),
     Tick(String, String),
@@ -105,6 +107,8 @@ enum Dialog {
     ConfirmDetach(String, Part, String),
     PickExport,
     PickFor(Option<Part>),
+    /// Name the add-on, then export it: slug, name, description.
+    ExportName(String, String, String),
     /// A list of one kind of part (None: everything that drops items), with Edit buttons.
     Manager(String, Option<Part>),
     Exported(PathBuf),
@@ -126,10 +130,16 @@ enum Action {
     DeleteFolderNow(String),
     DeletePartNow(String, Part, String),
     DetachNow(String, Part, String),
+    #[allow(dead_code)]
     Add(Part),
     AddTo(String, Part),
     /// Open a new item made from a template.
     AddItem(String, Box<ItemDef>),
+    /// Make an add-on right away (it's named on export) and open Select item for it.
+    NewAddonNow,
+    /// Export without asking for the name again.
+    ExportNow(String),
+    HideDetails,
     /// Something picked on the Select item screen, with the material.
     Make(String, crate::picker::Make, String),
     Edit(String, Part, String),
@@ -168,6 +178,8 @@ pub struct AddonMakerApp {
     /// None follows the window width.
     sidebar_wide: Option<bool>,
     template_tex: HashMap<String, TextureHandle>,
+    /// The add-on details panel is open on the Creator screen.
+    show_details: bool,
     search: String,
     grid: bool,
     sort: Sort,
@@ -267,6 +279,7 @@ impl AddonMakerApp {
             view: View::Home,
             sidebar_wide: None,
             template_tex: HashMap::new(),
+            show_details: false,
             search: String::new(),
             grid: true,
             sort: Sort::Newest,
@@ -386,6 +399,27 @@ impl AddonMakerApp {
                     self.selected = None;
                 }
                 Action::Export(slug) => {
+                    if let Some(a) = ws.get(&slug) {
+                        self.dialog = Dialog::ExportName(slug.clone(), a.meta.name.clone(), a.meta.description.clone());
+                    }
+                }
+                Action::HideDetails => self.show_details = false,
+                Action::NewAddonNow => {
+                    let author = self.config.author.clone();
+                    let ns = if author.trim().is_empty() { "mod".to_string() } else { identifier(&author) };
+                    let form = NewAddon { name: "New Addon".into(), namespace: ns, description: String::new(), author, folder: self.folder.clone() };
+                    match ws.create_addon(&form) {
+                        Ok(slug) => {
+                            self.search.clear();
+                            self.tab = Tab::Creator;
+                            self.toast(ctx, "New add-on made. Add your first item; you name it when you export.", false);
+                            self.apply(ctx, vec![Action::AddTo(slug, Part::Item)]);
+                            return;
+                        }
+                        Err(e) => self.toast(ctx, e, true),
+                    }
+                }
+                Action::ExportNow(slug) => {
                     let errors: Vec<Issue> = ws.get(&slug).map(check).unwrap_or_default().into_iter().filter(|i| i.error).collect();
                     match ws.export(&slug) {
                         Ok(p) if errors.is_empty() => self.dialog = Dialog::Exported(p),
@@ -452,7 +486,7 @@ impl AddonMakerApp {
                 Action::Make(slug, make, tier) => {
                     use crate::picker::Make;
                     match &make {
-                        Make::Item(_) | Make::Throw(..) | Make::GoldenFood => {
+                        Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) => {
                             if let Some(def) = crate::picker::item(&make, &tier) {
                                 self.apply(ctx, vec![Action::AddItem(slug, Box::new(def))]);
                             }
@@ -738,6 +772,7 @@ impl AddonMakerApp {
         self.sidebar_wide.unwrap_or_else(|| ctx.content_rect().width() >= 1180.0)
     }
 
+    #[allow(dead_code)]
     fn new_addon_dialog(&self) -> Dialog {
         Dialog::NewAddon(NewAddon { author: self.config.author.clone(), folder: self.folder.clone(), ..Default::default() })
     }
@@ -817,7 +852,7 @@ impl AddonMakerApp {
                     ui.label(RichText::new(if addon.meta.imported { "Imported add-on" } else { "Add-on" }).size(12.5).color(MUTED).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Back, 30.0, false, false, "Close").clicked() {
-                            actions.push(Action::Select(None));
+                            actions.push(Action::HideDetails);
                         }
                         if icon_button(ui, Icon::Open, 30.0, false, false, "Open the add-on's folder").clicked() {
                             actions.push(Action::Reveal(addon.dir.clone()));
@@ -1012,50 +1047,161 @@ impl AddonMakerApp {
 
     // ---------------------------------------------------------------- creator (main menu)
 
+    /// The add-on the Creator screen shows: the selected one, or the newest.
+    fn current_slug(&self) -> Option<String> {
+        let ws = self.ws.as_ref()?;
+        self.selected.clone().filter(|s| ws.get(s).is_some()).or_else(|| ws.addons.first().map(|a| a.slug.clone()))
+    }
+
+    /// The Creator screen: the items, blocks, mobs and recipes of the current add-on.
     fn creator(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let Some(slug) = self.current_slug() else {
+            ui.add_space(14.0);
+            self.empty_state(ui, actions);
+            return;
+        };
+        self.selected = Some(slug.clone());
+        let Some(addon) = self.ws.as_ref().and_then(|w| w.get(&slug)).cloned() else { return };
+        let addons: Vec<(String, String)> = self.ws.as_ref().map(|w| w.addons.iter().map(|a| (a.slug.clone(), a.meta.name.clone())).collect()).unwrap_or_default();
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            let w = ui.available_width() - 2.0 * (44.0 + 10.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(w.max(120.0), 44.0), Sense::hover());
+            ui.label(RichText::new("Add-on").color(MUTED));
+            egui::ComboBox::from_id_salt("creator_addon").selected_text(&addon.meta.name).width(220.0).show_ui(ui, |ui| {
+                for (s, n) in &addons {
+                    if ui.selectable_label(*s == slug, n).clicked() {
+                        actions.push(Action::Select(Some(s.clone())));
+                    }
+                }
+            });
+            if button(ui, Look::Ghost, Some(Icon::Plus), "New addon", 0.0, 40.0).on_hover_text("Start another add-on. You name it when you export.").clicked() {
+                actions.push(Action::NewAddonNow);
+            }
+            let w = ui.available_width() - 54.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(w.max(120.0), 40.0), Sense::hover());
             ui.painter().rect_filled(rect, 12.0, SURFACE2);
             ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0, Color32::from_gray(70)), StrokeKind::Inside);
-            paint_icon(ui.painter(), Icon::Search, Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(18.0, 18.0)), Color32::from_gray(190));
-            let edit_rect = Rect::from_min_max(pos2(rect.left() + 44.0, rect.top() + 11.0), pos2(rect.right() - 12.0, rect.bottom() - 9.0));
-            ui.put(edit_rect, TextEdit::singleline(&mut self.search).frame(Frame::NONE).hint_text("Search").font(FontId::proportional(15.5)));
-            ui.add_space(12.0);
-            let sort_tip = match self.sort {
-                Sort::Newest => "Sort: newest first (click for A to Z)",
-                Sort::Name => "Sort: A to Z (click for newest first)",
-            };
-            if icon_button(ui, Icon::Filter, 44.0, true, self.sort == Sort::Name, sort_tip).clicked() {
-                self.sort = if self.sort == Sort::Newest { Sort::Name } else { Sort::Newest };
-            }
-            let (icon, tip) = if self.grid { (Icon::Grid, "Grid view (click for list)") } else { (Icon::List, "List view (click for grid)") };
-            if icon_button(ui, icon, 44.0, true, false, tip).clicked() {
-                self.grid = !self.grid;
+            paint_icon(ui.painter(), Icon::Search, Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(17.0, 17.0)), Color32::from_gray(190));
+            let edit_rect = Rect::from_min_max(pos2(rect.left() + 40.0, rect.top() + 10.0), pos2(rect.right() - 12.0, rect.bottom() - 8.0));
+            ui.put(edit_rect, TextEdit::singleline(&mut self.search).frame(Frame::NONE).hint_text("Search this add-on").font(FontId::proportional(15.0)));
+            if icon_button(ui, Icon::Settings, 40.0, true, self.show_details, "Add-on details and actions").clicked() {
+                self.show_details = !self.show_details;
             }
         });
-        ui.add_space(12.0);
-        // Wraps onto a second line when the window is narrow.
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            if button(ui, Look::Filled, Some(Icon::Plus), "New item", 120.0, 38.0).on_hover_text("Add an item to the selected add-on, starting from a template like a sword, mace or spear").clicked() {
-                actions.push(Action::Add(Part::Item));
+            if button(ui, Look::Filled, Some(Icon::Plus), "New item", 120.0, 38.0).on_hover_text("Open Select item to add an item").clicked() {
+                actions.push(Action::AddTo(slug.clone(), Part::Item));
             }
             for (part, icon) in [(Part::Block, Icon::Grid), (Part::Entity, Icon::Pencil), (Part::Recipe, Icon::List)] {
-                if button(ui, Look::Outline, Some(icon), part.name(), 96.0, 38.0).on_hover_text(format!("Add a new {} to the selected add-on", part.name().to_lowercase())).clicked() {
-                    actions.push(Action::Add(part));
+                if button(ui, Look::Outline, Some(icon), part.name(), 96.0, 38.0).clicked() {
+                    actions.push(Action::AddTo(slug.clone(), part));
                 }
-            }
-            if button(ui, Look::Outline, Some(Icon::FolderPlus), "Folder", 104.0, 38.0).on_hover_text("Make a folder to group add-ons").clicked() {
-                actions.push(Action::Dialog(Dialog::NewFolder(String::new())));
             }
             if button(ui, Look::Ghost, Some(Icon::Clock), "Tick Json", 116.0, 38.0).on_hover_text("Functions that run every game tick").clicked() {
                 actions.push(Action::Tick);
             }
+            if button(ui, Look::Ghost, Some(Icon::Download), "Test in game", 0.0, 38.0).clicked() {
+                actions.push(Action::Install(slug.clone()));
+            }
         });
-        ui.add_space(16.0);
+        ui.add_space(14.0);
 
+        if addon.meta.part_count() == 0 {
+            self.empty_addon(ui, &slug, actions);
+            return;
+        }
+        let q = self.search.trim().to_lowercase();
+        let ns = addon.meta.namespace.clone();
+        let sections: Vec<(&str, Vec<PartDef>)> = [(Part::Item, "ITEMS"), (Part::Block, "BLOCKS"), (Part::Entity, "MOBS"), (Part::Recipe, "RECIPES")]
+            .iter()
+            .map(|(p, name)| {
+                let v: Vec<PartDef> = addon
+                    .meta
+                    .parts(*p)
+                    .into_iter()
+                    .filter(|d| q.is_empty() || d.display_name().to_lowercase().contains(&q) || d.id().contains(&q))
+                    .collect();
+                (*name, v)
+            })
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+        // Pictures: the part's own texture where it has one.
+        let recipe_pic = self.picker_tex(ui.ctx(), &crate::picker::Make::Recipe(RecipeKind::Shaped), "").0;
+        let pics: Vec<Vec<(Option<TextureId>, Rect)>> = sections
+            .iter()
+            .map(|(_, v)| {
+                v.iter()
+                    .map(|d| {
+                        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        match d {
+                            PartDef::Recipe(_) => (Some(recipe_pic), full),
+                            PartDef::Entity(_) => {
+                                let t = addon.textures_of(d).first().and_then(|(_, p)| self.image(ui.ctx(), p)).map(|t| t.id());
+                                // The face of the built-in model's skin.
+                                (t, Rect::from_min_max(pos2(8.0 / 64.0, 32.0 / 64.0), pos2(16.0 / 64.0, 40.0 / 64.0)))
+                            }
+                            _ => (addon.textures_of(d).first().and_then(|(_, p)| self.image(ui.ctx(), p)).map(|t| t.id()), full),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        if sections.is_empty() {
+            ui.label(RichText::new(format!("Nothing matches \"{}\".", self.search.trim())).color(MUTED));
+            return;
+        }
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for ((name, defs), pics) in sections.iter().zip(&pics) {
+                ui.label(RichText::new(format!("{name} ({})", defs.len())).font(FontId::monospace(17.0)).color(TEXT).strong());
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                    for (d, (tex, uv)) in defs.iter().zip(pics) {
+                        let label = if d.display_name().is_empty() { d.id().to_string() } else { d.display_name() };
+                        let r = part_tile(ui, &label, *tex, *uv).on_hover_text(format!("{ns}:{}  (click to edit)", d.id()));
+                        if r.clicked() {
+                            actions.push(Action::Edit(slug.clone(), d.part(), d.id().to_string()));
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Edit").clicked() {
+                                actions.push(Action::Edit(slug.clone(), d.part(), d.id().to_string()));
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked() {
+                                actions.push(Action::Dialog(Dialog::ConfirmDeletePart(slug.clone(), d.part(), d.id().to_string())));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+                ui.add_space(22.0);
+            }
+            ui.add_space(90.0);
+        });
+    }
+
+    /// An add-on with nothing in it yet.
+    fn empty_addon(&mut self, ui: &mut Ui, slug: &str, actions: &mut Vec<Action>) {
+        let avail = ui.available_rect_before_wrap();
+        let top = ((avail.height() - 330.0) / 2.0 - 20.0).max(10.0);
+        ui.add_space(top);
+        ui.vertical_centered(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(170.0, 160.0), Sense::hover());
+            paint_block(ui.painter(), self.tex.block.id(), r.center() + vec2(0.0, -4.0), 132.0);
+            ui.add_space(18.0);
+            ui.label(RichText::new("Start building your addon...").font(FontId::monospace(17.0)).color(Color32::from_gray(215)));
+            ui.add_space(22.0);
+            if button(ui, Look::Filled, Some(Icon::Plus), "Add new item", 232.0, 44.0).clicked() {
+                actions.push(Action::AddTo(slug.to_string(), Part::Item));
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new("You name the add-on when you export it.").size(12.5).color(MUTED));
+        });
+    }
+
+    /// Every add-on and folder, as cards (on the Manage screen).
+    fn addon_grid(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Some(ws) = &self.ws else { return };
         let q = self.search.trim().to_lowercase();
         let in_view = |a: &&Addon| {
@@ -1088,14 +1234,14 @@ impl AddonMakerApp {
                     ui.label(RichText::new(format!("Nothing matches \"{}\".", self.search.trim())).font(FontId::monospace(15.0)).color(MUTED));
                 });
             } else {
-                self.empty_state(ui, actions);
+                ui.label(RichText::new(if self.folder.is_some() { "This folder is empty." } else { "No add-ons yet." }).color(MUTED));
             }
             return;
         }
         let icons: Vec<Option<TextureId>> = addons.iter().map(|a| self.image(ui.ctx(), &a.pack_icon()).map(|t| t.id())).collect();
         let selected = self.selected.clone();
         let block = self.tex.block.id();
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        {
             if self.grid {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
@@ -1115,7 +1261,7 @@ impl AddonMakerApp {
                 }
             }
             ui.add_space(90.0);
-        });
+        }
     }
 
     fn empty_state(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -1130,8 +1276,8 @@ impl AddonMakerApp {
             let msg = if self.folder.is_some() { "This folder is empty..." } else { "Start building your addons..." };
             ui.label(RichText::new(msg).font(FontId::monospace(17.0)).color(Color32::from_gray(215)));
             ui.add_space(22.0);
-            if button(ui, Look::Filled, Some(Icon::Gear), "Create new addon", 232.0, 44.0).clicked() {
-                actions.push(Action::Dialog(self.new_addon_dialog()));
+            if button(ui, Look::Filled, Some(Icon::Gear), "Create new addon", 232.0, 44.0).on_hover_text("You name it when you export").clicked() {
+                actions.push(Action::NewAddonNow);
             }
             ui.add_space(10.0);
             if self.folder.is_none() && button(ui, Look::Ghost, Some(Icon::FolderPlus), "Create new folder", 232.0, 42.0).clicked() {
@@ -1228,66 +1374,22 @@ impl AddonMakerApp {
             ui.add_space(22.0);
             ui.label(RichText::new("ALL ADD-ONS").font(FontId::monospace(17.0)).color(TEXT).strong());
             ui.add_space(10.0);
-            self.addon_rows(ui, &addons, actions);
+            ui.horizontal(|ui| {
+                if button(ui, Look::Outline, Some(Icon::Plus), "New addon", 0.0, 36.0).clicked() {
+                    actions.push(Action::NewAddonNow);
+                }
+                if button(ui, Look::Ghost, Some(Icon::FolderPlus), "New folder", 0.0, 36.0).clicked() {
+                    actions.push(Action::Dialog(Dialog::NewFolder(String::new())));
+                }
+                if let Some(f) = self.folder.clone() {
+                    if button(ui, Look::Ghost, Some(Icon::Back), &format!("Back from {f}"), 0.0, 36.0).clicked() {
+                        actions.push(Action::OpenFolder(None));
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            self.addon_grid(ui, actions);
         });
-    }
-
-    fn addon_rows(&mut self, ui: &mut Ui, addons: &[Addon], actions: &mut Vec<Action>) {
-        let block = self.tex.block.id();
-        {
-            for a in addons {
-                let icon = self.image(ui.ctx(), &a.pack_icon());
-                let problems = self.issues(ui.ctx(), &a.slug);
-                row_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-                        match &icon {
-                            Some(t) => {
-                                ui.painter().image(t.id(), r.shrink(3.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                            }
-                            None => paint_block(ui.painter(), block, r.center() + vec2(0.0, 2.0), 32.0),
-                        }
-                        ui.vertical(|ui| {
-                            ui.set_width(260.0);
-                            ui.add(egui::Label::new(RichText::new(&a.meta.name).size(15.5).color(TEXT).strong()).truncate());
-                            ui.label(
-                                RichText::new(format!(
-                                    "v{}  ·  {} parts  ·  {}",
-                                    a.version_string(),
-                                    a.meta.part_count(),
-                                    a.meta.folder.clone().unwrap_or_else(|| "No folder".into())
-                                ))
-                                .color(MUTED),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, Icon::Trash, 36.0, true, false, "Delete").clicked() {
-                                actions.push(Action::Dialog(Dialog::ConfirmDelete(a.slug.clone())));
-                            }
-                            if icon_button(ui, Icon::Open, 36.0, true, false, "Open folder").clicked() {
-                                actions.push(Action::Reveal(a.dir.clone()));
-                            }
-                            if icon_button(ui, Icon::Settings, 36.0, true, false, "Pack settings").clicked() {
-                                actions.push(Action::Pack(a.slug.clone()));
-                            }
-                            if icon_button(ui, Icon::Up, 36.0, true, false, "Raise version (1.0.0 → 1.0.1)").clicked() {
-                                actions.push(Action::Bump(a.slug.clone()));
-                            }
-                            if icon_button(ui, Icon::Check, 36.0, true, problems > 0, &format!("Check for problems ({problems} found)")).clicked() {
-                                actions.push(Action::Check(a.slug.clone()));
-                            }
-                            if icon_button(ui, Icon::Download, 36.0, true, false, "Test in game (install to Minecraft)").clicked() {
-                                actions.push(Action::Install(a.slug.clone()));
-                            }
-                            if button(ui, Look::Outline, Some(Icon::Export), "Export", 0.0, 36.0).clicked() {
-                                actions.push(Action::Export(a.slug.clone()));
-                            }
-                        });
-                    });
-                });
-                ui.add_space(6.0);
-            }
-        }
     }
 
     fn exports(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -1790,6 +1892,35 @@ impl AddonMakerApp {
                     None => {}
                 }
             }
+            Dialog::ExportName(slug, name, description) => {
+                let resp = modal(ctx, "export_name", "Export add-on", |ui| {
+                    field(ui, "Name of your add-on", name, "My Ruby Mod", true);
+                    field(ui, "Description (optional)", description, "What does it add?", false);
+                    ui.label(RichText::new("Makes a .mcaddon file you can open in Minecraft or share.").size(12.5).color(MUTED));
+                    dialog_buttons(ui, "Export")
+                });
+                let resp = if resp.is_none() && enter && !name.trim().is_empty() { Some(true) } else { resp };
+                match resp {
+                    Some(true) if name.trim().is_empty() => self.toast(ctx, "Type a name for the add-on first.", true),
+                    Some(true) => {
+                        if let Some(ws) = self.ws.as_mut() {
+                            if let Some(mut m) = ws.get(slug).map(|a| a.meta.clone()) {
+                                m.name = name.trim().to_string();
+                                m.description = description.trim().to_string();
+                                match ws.save_settings(slug, &m) {
+                                    Ok(()) => {
+                                        actions.push(Action::ExportNow(slug.clone()));
+                                        keep = false;
+                                    }
+                                    Err(e) => self.toast(ctx, e, true),
+                                }
+                            }
+                        }
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            }
             Dialog::Manager(slug, which) => {
                 let addon = self.ws.as_ref().and_then(|w| w.get(slug)).cloned();
                 let Some(addon) = addon else {
@@ -2145,6 +2276,26 @@ fn modal_w(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl Fn
         .inner
 }
 
+/// A Creator tile for one part of the add-on: its texture and name.
+fn part_tile(ui: &mut Ui, name: &str, tex: Option<TextureId>, uv: Rect) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 172.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
+    if resp.hovered() {
+        p.rect_stroke(rect, 14.0, Stroke::new(2.0, ORANGE), StrokeKind::Inside);
+    }
+    let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 124.0));
+    p.rect_filled(pic, 10.0, Color32::from_rgb(12, 12, 14));
+    match tex {
+        Some(t) => {
+            p.image(t, Rect::from_center_size(pic.center(), vec2(88.0, 88.0)), uv, Color32::WHITE);
+        }
+        None => paint_icon(p, Icon::Grid, Rect::from_center_size(pic.center(), vec2(40.0, 40.0)), MUTED),
+    }
+    fit_text(p, pos2(rect.center().x, rect.bottom() - 20.0), egui::Align2::CENTER_CENTER, name, FontId::proportional(15.5), TEXT, rect.width() - 12.0);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 enum Tile {
     /// A picture; true draws it as a 3D block.
     Image(TextureId, bool),
@@ -2455,7 +2606,7 @@ impl eframe::App for AddonMakerApp {
         }
 
         self.sidebar(ui, &mut actions);
-        if self.tab == Tab::Creator && matches!(self.view, View::Home) {
+        if self.tab == Tab::Creator && matches!(self.view, View::Home) && self.show_details {
             self.details(ui, &mut actions);
         }
         egui::CentralPanel::default()
@@ -2479,8 +2630,10 @@ impl eframe::App for AddonMakerApp {
                         if has_any {
                             let pos = full.right_bottom() - vec2(90.0, 90.0);
                             egui::Area::new(Id::unique("fab")).fixed_pos(pos).order(egui::Order::Foreground).show(&ctx, |ui| {
-                                if fab(ui, Icon::FilePlus, 60.0).clicked() {
-                                    actions.push(Action::Dialog(self.new_addon_dialog()));
+                                if fab(ui, Icon::Plus, 60.0).clicked() {
+                                    if let Some(s) = self.current_slug() {
+                                        actions.push(Action::AddTo(s, Part::Item));
+                                    }
                                 }
                             });
                         }
