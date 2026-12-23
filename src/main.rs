@@ -7,6 +7,7 @@ mod check;
 mod content;
 mod editor;
 mod files;
+mod gameart;
 mod import;
 mod install;
 mod mcp;

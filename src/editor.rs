@@ -10,11 +10,26 @@ use crate::widgets::*;
 use egui::{vec2, Color32, FontId, Layout, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
 
-const VANILLA: [&str; 31] = [
-    "arrow", "bowl", "glass_bottle", "breeze_rod", "snowball", "oak_log", "amethyst_shard",
-    "diamond", "iron_ingot", "gold_ingot", "emerald", "netherite_ingot", "copper_ingot", "coal", "redstone", "lapis_lazuli", "stick",
-    "string", "leather", "feather", "bone", "rotten_flesh", "gunpowder", "apple", "wheat", "cobblestone", "oak_planks", "glass",
-    "iron_block", "blaze_rod", "ender_pearl",
+/// Minecraft items offered in the item pickers.
+const VANILLA: &[&str] = &[
+    // Materials
+    "stick", "diamond", "emerald", "iron_ingot", "gold_ingot", "copper_ingot", "netherite_ingot", "netherite_scrap", "iron_nugget", "gold_nugget",
+    "coal", "charcoal", "redstone", "lapis_lazuli", "quartz", "amethyst_shard", "glowstone_dust", "gunpowder", "flint", "clay_ball", "brick",
+    "string", "leather", "feather", "bone", "bone_meal", "rotten_flesh", "spider_eye", "slime_ball", "ender_pearl", "ender_eye", "blaze_rod",
+    "blaze_powder", "breeze_rod", "ghast_tear", "magma_cream", "nether_star", "prismarine_shard", "prismarine_crystals", "phantom_membrane",
+    "shulker_shell", "heart_of_the_sea", "nautilus_shell", "echo_shard", "honeycomb", "ink_sac", "glow_ink_sac", "paper", "book", "sugar",
+    "wheat", "egg", "experience_bottle", "totem_of_undying", "heavy_core", "wind_charge",
+    // Food
+    "apple", "golden_apple", "bread", "carrot", "golden_carrot", "potato", "baked_potato", "beef", "cooked_beef", "porkchop", "cooked_porkchop",
+    "chicken", "cooked_chicken", "cod", "cooked_cod", "melon_slice", "sweet_berries", "cookie", "pumpkin_pie", "honey_bottle",
+    // Tools and containers
+    "bowl", "glass_bottle", "bucket", "water_bucket", "arrow", "bow", "crossbow", "trident", "mace", "shears", "flint_and_steel", "snowball",
+    "fishing_rod", "compass", "clock", "saddle", "lead", "name_tag",
+    "wooden_sword", "stone_sword", "iron_sword", "golden_sword", "diamond_sword", "netherite_sword",
+    "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe", "iron_helmet", "diamond_helmet", "diamond_chestplate",
+    // Blocks
+    "oak_log", "oak_planks", "cobblestone", "stone", "glass", "sand", "gravel", "obsidian", "iron_block", "gold_block", "diamond_block",
+    "emerald_block", "redstone_block", "tnt", "torch", "crafting_table", "furnace", "chest", "wool", "ice", "oak_leaves",
 ];
 
 pub enum EditorAction {
@@ -41,6 +56,11 @@ pub struct PartEditor {
     /// The texture library is showing in place of the canvas.
     pub library_open: bool,
     library: Vec<(String, egui::TextureHandle, art::Pixels)>,
+    /// The pictures the user imported, and the library version they were loaded at.
+    yours: Vec<(String, egui::TextureHandle, art::Pixels, std::path::PathBuf)>,
+    yours_gen: Option<u64>,
+    /// Minecraft's item pictures from this PC, loaded when the library first opens.
+    game_pics: Option<Vec<(String, egui::TextureHandle, std::path::PathBuf)>>,
     library_search: String,
 }
 
@@ -71,6 +91,9 @@ impl PartEditor {
             error: None,
             library_open: false,
             library: vec![],
+            yours: vec![],
+            yours_gen: None,
+            game_pics: None,
             library_search: String::new(),
         };
         if let PartDef::Entity(x) = &e.draft {
@@ -201,8 +224,13 @@ impl PartEditor {
                         }
                         if button(ui, Look::Ghost, Some(Icon::Import), "Import png", 0.0, 32.0).clicked() {
                             if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png"]).pick_file() {
-                                match std::fs::read(&path).ok().and_then(|b| art::Pixels::from_png(&b)) {
-                                    Some(px) => self.painters[self.right_tab].1.replace_with(px),
+                                let bytes = std::fs::read(&path).unwrap_or_default();
+                                match art::Pixels::from_png(&bytes) {
+                                    Some(px) => {
+                                        self.painters[self.right_tab].1.replace_with(px);
+                                        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                                        library_add(&name, &bytes);
+                                    }
                                     None => self.error = Some("That picture can't be read. Pick a .png file.".into()),
                                 }
                             }
@@ -363,6 +391,7 @@ impl PartEditor {
 
     /// The texture library: every drawn texture, to start from. Returns the picked one.
     fn library_ui(&mut self, ui: &mut Ui) -> Option<art::Pixels> {
+        let ctx = ui.ctx().clone();
         if self.library.is_empty() {
             let mut all = templates::library();
             for look in ["log", "glass", "leaves", "ice", "ore", "glowing"] {
@@ -373,35 +402,102 @@ impl PartEditor {
             }
             all.push(("grass block top".into(), art::grass_top()));
             all.push(("grass block side".into(), art::grass_side()));
-            self.library = all
+            self.library = all.into_iter().enumerate().map(|(i, (name, px))| (name, crate::gameart::texture(&ctx, &format!("lib{i}"), &px), px)).collect();
+        }
+        // Your pictures: reloaded when the library folder changed.
+        let (dir, gen, game) = {
+            let st = crate::gameart::store();
+            (st.library.clone(), st.library_gen, st.game.clone())
+        };
+        if self.yours_gen != Some(gen) {
+            self.yours = crate::gameart::library_pictures(&dir)
                 .into_iter()
-                .enumerate()
-                .map(|(i, (name, px))| {
-                    let tex = ui.ctx().load_texture(format!("lib{i}"), egui::ColorImage::from_rgba_unmultiplied([px.w, px.h], &px.flat()), egui::TextureOptions::NEAREST);
-                    (name, tex, px)
+                .filter_map(|(name, p)| {
+                    let px = std::fs::read(&p).ok().and_then(|b| art::Pixels::from_png(&b))?;
+                    let tex = crate::gameart::texture(&ctx, &format!("yours:{}:{gen}", p.display()), &px);
+                    Some((name, tex, px, p))
                 })
                 .collect();
+            self.yours_gen = Some(gen);
         }
-        ui.label(RichText::new(format!("{} drawn textures. Click one to start from it; you can still paint over it.", self.library.len())).color(MUTED));
+        if self.game_pics.is_none() {
+            self.game_pics = Some(
+                game.map(|g| {
+                    g.item_pictures()
+                        .into_iter()
+                        .filter_map(|(name, p)| {
+                            let px = std::fs::read(&p).ok().and_then(|b| art::Pixels::from_png(&b))?;
+                            Some((name.replace('_', " "), crate::gameart::texture(&ctx, &format!("game:{}", p.display()), &px), p))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            );
+        }
         ui.add(TextEdit::singleline(&mut self.library_search).hint_text("Search, like diamond or sword").desired_width(f32::INFINITY));
         let q = self.library_search.trim().to_lowercase();
+        let fits = |n: &str| q.is_empty() || n.to_lowercase().contains(&q);
         let mut picked = None;
+        let mut remove = None;
+        let tile = |ui: &mut Ui, tex: egui::TextureId, name: &str| -> egui::Response {
+            let (r, resp) = ui.allocate_exact_size(vec2(64.0, 64.0), egui::Sense::click());
+            ui.painter().rect_filled(r, 8.0, if resp.hovered() { Color32::from_gray(60) } else { Color32::from_rgb(34, 37, 46) });
+            ui.painter().image(tex, r.shrink(8.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
+        };
+        let heading = |ui: &mut Ui, t: String| {
+            ui.add_space(4.0);
+            ui.label(RichText::new(t).color(TEXT).strong());
+        };
         ScrollArea::vertical().id_salt("library").max_height(ui.available_height() - 60.0).show(ui, |ui| {
+            heading(ui, format!("Your pictures ({})", self.yours.len()));
+            if self.yours.is_empty() {
+                ui.label(RichText::new("Pictures you import with Import png, or drop on the window, are kept here.").size(12.5).color(MUTED));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (name, tex, px, path) in &self.yours {
+                    if !fits(name) {
+                        continue;
+                    }
+                    let r = tile(ui, tex.id(), name);
+                    if r.clicked() {
+                        picked = Some(px.clone());
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Remove from library").clicked() {
+                            remove = Some(path.clone());
+                            ui.close();
+                        }
+                    });
+                }
+            });
+            let game = self.game_pics.as_deref().unwrap_or_default();
+            if !game.is_empty() {
+                heading(ui, format!("Minecraft, from this PC ({})", game.len()));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    for (name, tex, path) in game {
+                        if fits(name) && tile(ui, tex.id(), name).clicked() {
+                            picked = std::fs::read(path).ok().and_then(|b| art::Pixels::from_png(&b));
+                        }
+                    }
+                });
+            }
+            heading(ui, format!("Drawn by the app ({})", self.library.len()));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for (name, tex, px) in &self.library {
-                    if !q.is_empty() && !name.to_lowercase().contains(&q) {
-                        continue;
-                    }
-                    let (r, resp) = ui.allocate_exact_size(vec2(64.0, 64.0), egui::Sense::click());
-                    ui.painter().rect_filled(r, 8.0, if resp.hovered() { Color32::from_gray(60) } else { Color32::from_rgb(34, 37, 46) });
-                    ui.painter().image(tex.id(), r.shrink(8.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                    if resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if fits(name) && tile(ui, tex.id(), name).clicked() {
                         picked = Some(px.clone());
                     }
                 }
             });
         });
+        if let Some(p) = remove {
+            let _ = std::fs::remove_file(p);
+            crate::gameart::store().library_gen += 1;
+        }
         picked
     }
 
@@ -998,36 +1094,75 @@ fn category(ui: &mut Ui, id: &str, value: &mut String, options: &[&str]) {
     });
 }
 
-/// A text box for an item id, with a menu of this add-on's ids and common ones.
+/// Keeps an imported picture in the library folder, so it can be used again.
+pub fn library_add(name: &str, bytes: &[u8]) {
+    let mut st = crate::gameart::store();
+    if st.library.as_os_str().is_empty() {
+        return;
+    }
+    if crate::gameart::add_to_library(&st.library, name, bytes).is_ok() {
+        st.library_gen += 1;
+    }
+}
+
+/// One picture tile in an item picker. Returns true when clicked.
+fn icon_tile(ui: &mut Ui, item: &str, size: f32, picked: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, 8.0, if resp.hovered() { Color32::from_gray(64) } else { Color32::from_rgb(34, 37, 46) });
+    if picked {
+        p.rect_stroke(r, 8.0, egui::Stroke::new(2.0, accent()), egui::StrokeKind::Inside);
+    }
+    let tex = crate::gameart::icon(ui.ctx(), item);
+    p.image(tex, r.shrink(size * 0.16), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+    resp.on_hover_text(item.trim_start_matches("minecraft:")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// A box for an item id: its picture, the id, and a picker that shows item pictures to click.
 pub fn item_field(ui: &mut Ui, id: &str, value: &mut String, own: &[String]) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add(TextEdit::singleline(value).hint_text("item id").desired_width(132.0));
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
+        if value.trim().is_empty() {
+            ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, Color32::from_gray(70)), egui::StrokeKind::Inside);
+        } else {
+            let tex = crate::gameart::icon(ui.ctx(), value.trim());
+            ui.painter().image(tex, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        ui.add(TextEdit::singleline(value).hint_text("item id").desired_width(108.0));
         ui.menu_button("▾", |ui| {
-            ui.set_max_height(320.0);
-            ScrollArea::vertical().id_salt(id).show(ui, |ui| {
-                if !own.is_empty() {
-                    ui.label(RichText::new("This add-on").size(12.0).color(MUTED));
-                    for o in own {
-                        if ui.button(o).clicked() {
-                            *value = o.clone();
-                            ui.close();
+            let qid = egui::Id::unique((id, "item_search"));
+            let mut q: String = ui.data_mut(|d| d.get_temp(qid).unwrap_or_default());
+            ui.set_width(330.0);
+            ui.add(TextEdit::singleline(&mut q).hint_text("Search").desired_width(f32::INFINITY));
+            ui.data_mut(|d| d.insert_temp(qid, q.clone()));
+            let q = q.trim().to_lowercase();
+            let fits = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
+            ScrollArea::vertical().id_salt(id).max_height(340.0).show(ui, |ui| {
+                let mut grid = |ui: &mut Ui, title: &str, items: Vec<String>| {
+                    if items.is_empty() {
+                        return;
+                    }
+                    ui.label(RichText::new(title).size(12.0).color(MUTED));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        for it in items {
+                            let picked = value.trim() == it || value.trim() == it.trim_start_matches("minecraft:");
+                            if icon_tile(ui, &it, 46.0, picked) {
+                                *value = it.trim_start_matches("minecraft:").to_string();
+                                ui.close();
+                            }
                         }
-                    }
-                    ui.separator();
-                }
-                ui.label(RichText::new("Minecraft").size(12.0).color(MUTED));
-                for v in VANILLA {
-                    if ui.button(v).clicked() {
-                        *value = v.to_string();
-                        ui.close();
-                    }
-                }
-                if !value.is_empty() && ui.button(RichText::new("Clear").color(DANGER)).clicked() {
-                    value.clear();
-                    ui.close();
-                }
+                    });
+                    ui.add_space(6.0);
+                };
+                grid(ui, "This add-on", own.iter().filter(|o| fits(o)).cloned().collect());
+                grid(ui, "Minecraft", VANILLA.iter().filter(|v| fits(v)).map(|v| format!("minecraft:{v}")).collect());
             });
+            if !value.is_empty() && ui.button(RichText::new("Clear").color(DANGER)).clicked() {
+                value.clear();
+                ui.close();
+            }
         });
     });
 }

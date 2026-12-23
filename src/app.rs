@@ -95,6 +95,9 @@ struct Config {
     /// The colour theme's key; empty means the default (blue).
     #[serde(default)]
     theme: String,
+    /// The Minecraft game folder picked in Settings, for its item pictures.
+    #[serde(default)]
+    game_art: Option<PathBuf>,
     /// Don't look for updates when the app starts.
     #[serde(default)]
     no_update_check: bool,
@@ -373,6 +376,11 @@ impl AddonMakerApp {
             Ok(w) => (Some(w), None),
             Err(e) => (None, Some(e)),
         };
+        {
+            let mut st = crate::gameart::store();
+            st.library = root.join("library");
+            st.game = crate::gameart::GameArt::find(config.game_art.as_deref());
+        }
         Self {
             ws,
             ws_error,
@@ -1984,6 +1992,8 @@ impl AddonMakerApp {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         match Workspace::open(&dir) {
                             Ok(w) => {
+                                crate::gameart::store().library = w.root.join("library");
+                                crate::gameart::store().library_gen += 1;
                                 self.ws = Some(w);
                                 self.ws_error = None;
                                 self.selected = None;
@@ -2015,6 +2025,43 @@ impl AddonMakerApp {
                     self.config.save();
                 }
             });
+            section(ui, "Minecraft pictures");
+            let (found, count) = {
+                let st = crate::gameart::store();
+                (st.game.as_ref().map(|g| g.root.clone()), st.game.as_ref().map(|g| g.item_count()).unwrap_or(0))
+            };
+            match &found {
+                Some(p) => {
+                    ui.label(RichText::new(format!("Using Minecraft's own item pictures from this PC ({count} found):")).color(MUTED));
+                    ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(13.0)).color(TEXT));
+                }
+                None => {
+                    ui.label(RichText::new("Minecraft's own pictures weren't found on this PC, so the app shows its drawn icons. Pick the game's folder if it is somewhere else.").color(accent()));
+                }
+            }
+            ui.horizontal(|ui| {
+                if button(ui, Look::Outline, Some(Icon::Folder), "Pick Minecraft's game folder", 0.0, 34.0).on_hover_text("Like C:\\XboxGames\\Minecraft for Windows").clicked() {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        match crate::gameart::GameArt::open(&dir) {
+                            Some(g) => {
+                                crate::gameart::store().game = Some(g);
+                                crate::gameart::forget_icons();
+                                self.config.game_art = Some(dir);
+                                self.config.save();
+                                self.toast(ctx, "Found Minecraft's pictures", false);
+                            }
+                            None => self.toast(ctx, "No Minecraft pictures in that folder. Pick the folder Minecraft is installed in.", true),
+                        }
+                    }
+                }
+                if button(ui, Look::Ghost, None, "Look again", 0.0, 34.0).clicked() {
+                    self.config.game_art = None;
+                    self.config.save();
+                    crate::gameart::store().game = crate::gameart::GameArt::find(None);
+                    crate::gameart::forget_icons();
+                }
+            });
+            ui.label(RichText::new("The pictures are only read from your own game, for the item pickers and the texture library. They aren't part of the app.").size(12.5).color(MUTED));
             section(ui, "You");
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Author name").color(MUTED));
@@ -2119,6 +2166,20 @@ impl AddonMakerApp {
             View::Home => return,
         };
         let Some(addon) = self.ws.as_ref().and_then(|w| w.get(&slug)).cloned() else { return };
+        // The item pickers show this add-on's own textures.
+        {
+            let own: HashMap<String, PathBuf> = addon
+                .meta
+                .parts(Part::Item)
+                .into_iter()
+                .chain(addon.meta.parts(Part::Block))
+                .filter_map(|d| addon.textures_of(&d).first().map(|(_, p)| (format!("{}:{}", addon.meta.namespace, d.id()), p.clone())))
+                .collect();
+            let mut st = crate::gameart::store();
+            if st.own != own {
+                st.own = own;
+            }
+        }
         ui.add_space(10.0);
         let mut view = view;
         match &mut view {
@@ -2159,6 +2220,7 @@ impl AddonMakerApp {
                                     }
                                 }
                                 ed.old_id = Some(new_id);
+                                crate::gameart::forget_icons();
                                 ed.draft = def.clone();
                                 ed.saved = def;
                                 ed.id_edited = true;
@@ -3242,12 +3304,23 @@ impl eframe::App for AddonMakerApp {
             if ext == "png" {
                 if let View::Part(ed) = &mut self.view {
                     let i = ed.right_tab;
-                    if let (Some((_, painter)), Some(px)) = (ed.painters.get_mut(i), std::fs::read(&p).ok().and_then(|b| art::Pixels::from_png(&b))) {
+                    let bytes = std::fs::read(&p).unwrap_or_default();
+                    if let (Some((_, painter)), Some(px)) = (ed.painters.get_mut(i), art::Pixels::from_png(&bytes)) {
                         painter.replace_with(px);
+                        let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                        crate::editor::library_add(&name, &bytes);
                         continue;
                     }
                 }
-                self.toast(&ctx, "Open a texture in an editor first, then drop the png on it.", true);
+                // Not in an editor: keep it in the library for later.
+                let bytes = std::fs::read(&p).unwrap_or_default();
+                if art::Pixels::from_png(&bytes).is_some() {
+                    let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    crate::editor::library_add(&name, &bytes);
+                    self.toast(&ctx, "Added to your texture library", false);
+                } else {
+                    self.toast(&ctx, "That picture can't be read.", true);
+                }
             } else if ["mcaddon", "mcpack", "zip"].contains(&ext.as_str()) || p.is_dir() {
                 actions.push(Action::ImportPath(p));
             }

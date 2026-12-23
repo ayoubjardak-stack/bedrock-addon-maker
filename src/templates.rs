@@ -1306,3 +1306,78 @@ mod library_tests {
     }
 }
 
+
+/// A drawn picture for a Minecraft item id, used when the game's own textures aren't on this PC.
+/// Ids the app has no drawing for get the plain placeholder.
+pub fn vanilla_icon(id: &str) -> Pixels {
+    let id = id.trim().to_lowercase();
+    let id = id.strip_prefix("minecraft:").unwrap_or(&id).to_string();
+    let tier = |k: &str| TOOL_TIERS.iter().find(|t| t.key == k).map(|t| t.colors);
+    let lib = |n: &str| LIBRARY_COLORS.iter().find(|(name, _)| *name == n).map(|(_, c)| *c);
+    let gray: [Rgba; 3] = [[90, 90, 96, 255], [140, 140, 146, 255], [40, 40, 44, 255]];
+    let red: [Rgba; 3] = [[200, 20, 20, 255], [255, 80, 70, 255], [110, 10, 10, 255]];
+    let coal: [Rgba; 3] = [[44, 44, 48, 255], [80, 80, 86, 255], [20, 20, 22, 255]];
+    let item = |template: &str, t: &str| icon(&ItemDef { template: template.into(), id: template.into(), tier: t.into(), ..Default::default() });
+    // Tools, weapons and armor: "diamond_sword", "golden_helmet" and so on.
+    fn material(m: &str) -> Option<&'static str> {
+        match m {
+            "wooden" => Some("wood"),
+            "golden" => Some("gold"),
+            "stone" => Some("stone"),
+            "iron" => Some("iron"),
+            "diamond" => Some("diamond"),
+            "netherite" => Some("netherite"),
+            _ => None,
+        }
+    }
+    if let Some((m, kind)) = id.split_once('_') {
+        if let Some(t) = material(m) {
+            if ["sword", "pickaxe", "axe", "shovel", "hoe", "helmet", "chestplate", "leggings", "boots"].contains(&kind) {
+                if let Some(c) = tier(t) {
+                    return draw(kind, c);
+                }
+            }
+        }
+    }
+    let drawn = match id.as_str() {
+        "diamond" => tier("diamond").map(|c| draw("gem", c)),
+        "emerald" => lib("Emerald").map(|c| draw("gem", c)),
+        "amethyst_shard" => lib("Amethyst").map(|c| draw("gem", c)),
+        "lapis_lazuli" => lib("Sapphire").map(|c| draw("gem", c)),
+        "coal" | "charcoal" => Some(draw("gem", coal)),
+        "iron_ingot" => tier("iron").map(|c| draw("ingot", c)),
+        "gold_ingot" => tier("gold").map(|c| draw("ingot", c)),
+        "netherite_ingot" => tier("netherite").map(|c| draw("ingot", c)),
+        "copper_ingot" => lib("Copper").map(|c| draw("ingot", c)),
+        "iron_nugget" => tier("iron").map(|c| draw("nugget", c)),
+        "gold_nugget" => tier("gold").map(|c| draw("nugget", c)),
+        "redstone" => Some(draw("dust", red)),
+        "gunpowder" => Some(draw("dust", gray)),
+        "glowstone_dust" => tier("gold").map(|c| draw("dust", c)),
+        "stick" | "blaze_rod" | "breeze_rod" => Some(item("stick", "")),
+        "apple" => Some(item("food", "")),
+        "golden_apple" => Some(item("golden_food", "")),
+        "bread" => Some(item("bread", "")),
+        "carrot" => Some(item("carrot", "")),
+        "beef" | "cooked_beef" | "porkchop" | "cooked_porkchop" => Some(item("steak", "")),
+        "bowl" => Some(item("meal", "")),
+        "glass_bottle" | "potion" => Some(item("drink", "")),
+        "ender_pearl" => Some(item("pearl", "")),
+        "egg" => Some(item("egg", "")),
+        "experience_bottle" => Some(item("xp_bottle", "")),
+        "wind_charge" => Some(item("wind_charge", "")),
+        "snowball" => Some(item("throwable", "")),
+        "bow" => Some(item("bow", "")),
+        "crossbow" => Some(item("crossbow", "")),
+        "trident" => Some(item("trident", "")),
+        "mace" => Some(item("mace", "")),
+        "shears" => Some(item("shears", "")),
+        "oak_log" | "spruce_log" | "birch_log" => Some(crate::picker::block_face("log", &id, "Sides")),
+        "glass" => Some(crate::picker::block_face("glass", &id, "Sides")),
+        "ice" | "packed_ice" => Some(crate::picker::block_face("ice", &id, "Sides")),
+        "oak_leaves" => Some(crate::picker::block_face("leaves", &id, "Sides")),
+        "grass_block" | "grass" => Some(crate::art::grass_side()),
+        _ => None,
+    };
+    drawn.unwrap_or_else(|| crate::art::item_placeholder(&id))
+}
