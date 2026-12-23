@@ -1,0 +1,356 @@
+//! Look and feel: colours, painted icons, buttons and the background pattern.
+
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Mesh, Painter, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
+};
+
+pub const BG: Color32 = Color32::from_rgb(17, 17, 17);
+pub const SIDEBAR: Color32 = Color32::from_rgb(22, 22, 23);
+pub const SURFACE: Color32 = Color32::from_rgb(30, 30, 31);
+pub const SURFACE2: Color32 = Color32::from_rgb(44, 44, 46);
+pub const BORDER: Color32 = Color32::from_rgb(64, 64, 66);
+pub const ORANGE: Color32 = Color32::from_rgb(255, 166, 26);
+pub const ORANGE_HOVER: Color32 = Color32::from_rgb(255, 186, 74);
+pub const TEXT: Color32 = Color32::from_rgb(236, 236, 236);
+pub const MUTED: Color32 = Color32::from_rgb(140, 140, 144);
+pub const ON_ORANGE: Color32 = Color32::from_rgb(28, 20, 6);
+pub const DANGER: Color32 = Color32::from_rgb(235, 87, 87);
+
+pub fn orange_a(a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 166, 26, a)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Menu,
+    Export,
+    Search,
+    Filter,
+    Grid,
+    List,
+    Plus,
+    Gear,
+    Folder,
+    FolderPlus,
+    FilePlus,
+    Trash,
+    Open,
+    Back,
+    Pencil,
+    Clock,
+    Up,
+}
+
+pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
+    let s = Stroke::new(1.8, color);
+    let c = r.center();
+    let w = r.width();
+    let at = |x: f32, y: f32| pos2(r.left() + x * w, r.top() + y * r.height());
+    match icon {
+        Icon::Menu => {
+            p.line_segment([at(0.1, 0.25), at(0.9, 0.25)], s);
+            p.line_segment([at(0.42, 0.5), at(0.9, 0.5)], s);
+            p.line_segment([at(0.1, 0.75), at(0.9, 0.75)], s);
+            p.line_segment([at(0.3, 0.38), at(0.12, 0.5)], s);
+            p.line_segment([at(0.12, 0.5), at(0.3, 0.62)], s);
+        }
+        Icon::Export => {
+            p.add(Shape::line(vec![at(0.55, 0.15), at(0.15, 0.15), at(0.15, 0.85), at(0.55, 0.85)], s));
+            p.line_segment([at(0.4, 0.5), at(0.92, 0.5)], s);
+            p.line_segment([at(0.72, 0.3), at(0.92, 0.5)], s);
+            p.line_segment([at(0.72, 0.7), at(0.92, 0.5)], s);
+        }
+        Icon::Search => {
+            p.circle_stroke(at(0.42, 0.42), w * 0.28, s);
+            p.line_segment([at(0.63, 0.63), at(0.9, 0.9)], Stroke::new(2.2, color));
+        }
+        Icon::Filter => {
+            p.add(Shape::closed_line(
+                vec![at(0.1, 0.15), at(0.9, 0.15), at(0.58, 0.52), at(0.58, 0.88), at(0.42, 0.78), at(0.42, 0.52)],
+                s,
+            ));
+        }
+        Icon::Grid => {
+            for (x, y) in [(0.12, 0.12), (0.55, 0.12), (0.12, 0.55), (0.55, 0.55)] {
+                p.rect_stroke(Rect::from_min_size(at(x, y), vec2(w * 0.33, w * 0.33)), 2.0, s, StrokeKind::Inside);
+            }
+        }
+        Icon::List => {
+            for y in [0.22, 0.5, 0.78] {
+                p.circle_filled(at(0.15, y), 1.6, color);
+                p.line_segment([at(0.32, y), at(0.9, y)], s);
+            }
+        }
+        Icon::Plus => {
+            p.line_segment([at(0.5, 0.15), at(0.5, 0.85)], s);
+            p.line_segment([at(0.15, 0.5), at(0.85, 0.5)], s);
+        }
+        Icon::Gear => {
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * w * 0.3, c + d * w * 0.46], Stroke::new(2.6, color));
+            }
+            p.circle_filled(c, w * 0.33, color);
+            p.circle_filled(c, w * 0.13, Color32::from_black_alpha(160));
+        }
+        Icon::Folder | Icon::FolderPlus => {
+            p.add(Shape::closed_line(
+                vec![at(0.08, 0.2), at(0.38, 0.2), at(0.48, 0.32), at(0.92, 0.32), at(0.92, 0.85), at(0.08, 0.85)],
+                s,
+            ));
+            if icon == Icon::FolderPlus {
+                p.line_segment([at(0.5, 0.45), at(0.5, 0.75)], s);
+                p.line_segment([at(0.35, 0.6), at(0.65, 0.6)], s);
+            }
+        }
+        Icon::FilePlus => {
+            p.add(Shape::closed_line(
+                vec![at(0.2, 0.08), at(0.6, 0.08), at(0.82, 0.3), at(0.82, 0.92), at(0.2, 0.92)],
+                s,
+            ));
+            p.add(Shape::line(vec![at(0.6, 0.08), at(0.6, 0.3), at(0.82, 0.3)], s));
+            p.line_segment([at(0.51, 0.45), at(0.51, 0.78)], s);
+            p.line_segment([at(0.35, 0.615), at(0.67, 0.615)], s);
+        }
+        Icon::Trash => {
+            p.line_segment([at(0.12, 0.25), at(0.88, 0.25)], s);
+            p.line_segment([at(0.38, 0.12), at(0.62, 0.12)], s);
+            p.add(Shape::line(vec![at(0.22, 0.25), at(0.28, 0.9), at(0.72, 0.9), at(0.78, 0.25)], s));
+        }
+        Icon::Open => {
+            p.add(Shape::line(vec![at(0.45, 0.15), at(0.15, 0.15), at(0.15, 0.85), at(0.85, 0.85), at(0.85, 0.55)], s));
+            p.line_segment([at(0.5, 0.5), at(0.88, 0.12)], s);
+            p.add(Shape::line(vec![at(0.6, 0.12), at(0.88, 0.12), at(0.88, 0.4)], s));
+        }
+        Icon::Back => {
+            p.add(Shape::line(vec![at(0.62, 0.15), at(0.28, 0.5), at(0.62, 0.85)], Stroke::new(2.2, color)));
+        }
+        Icon::Pencil => {
+            p.line_segment([at(0.2, 0.8), at(0.75, 0.25)], Stroke::new(3.0, color));
+            p.line_segment([at(0.1, 0.9), at(0.2, 0.8)], s);
+        }
+        Icon::Clock => {
+            p.circle_stroke(c, w * 0.4, s);
+            p.add(Shape::line(vec![at(0.5, 0.25), at(0.5, 0.5), at(0.7, 0.62)], s));
+        }
+        Icon::Up => {
+            p.add(Shape::line(vec![at(0.2, 0.62), at(0.5, 0.3), at(0.8, 0.62)], Stroke::new(2.2, color)));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    /// Solid orange, like "Create new addon".
+    Filled,
+    /// Orange outline on a faint orange fill, like "Item" and "Folder".
+    Outline,
+    /// Light outline, like "Tick Json" and "Create new folder".
+    Ghost,
+    /// Red outline for deleting.
+    Danger,
+}
+
+pub fn button(ui: &mut Ui, look: Look, icon: Option<Icon>, label: &str, min_w: f32, h: f32) -> Response {
+    let font = FontId::proportional(14.5);
+    let text_color = match look {
+        Look::Filled => ON_ORANGE,
+        Look::Outline => ORANGE,
+        Look::Ghost => TEXT,
+        Look::Danger => DANGER,
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_color);
+    let icon_w = if icon.is_some() { 26.0 } else { 0.0 };
+    let w = (galley.size().x + icon_w + 30.0).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hov = resp.hovered();
+        let p = ui.painter();
+        let radius = CornerRadius::same(10);
+        match look {
+            Look::Filled => {
+                p.rect_filled(rect, radius, if hov { ORANGE_HOVER } else { ORANGE });
+            }
+            Look::Outline => {
+                p.rect_filled(rect, radius, orange_a(if hov { 46 } else { 24 }));
+                p.rect_stroke(rect, radius, Stroke::new(1.2, orange_a(200)), StrokeKind::Inside);
+            }
+            Look::Ghost => {
+                p.rect_filled(rect, radius, Color32::from_white_alpha(if hov { 18 } else { 4 }));
+                p.rect_stroke(rect, radius, Stroke::new(1.2, Color32::from_gray(150)), StrokeKind::Inside);
+            }
+            Look::Danger => {
+                p.rect_filled(rect, radius, Color32::from_rgba_unmultiplied(235, 87, 87, if hov { 40 } else { 10 }));
+                p.rect_stroke(rect, radius, Stroke::new(1.2, DANGER), StrokeKind::Inside);
+            }
+        }
+        let total = icon_w + galley.size().x;
+        let mut x = rect.center().x - total / 2.0;
+        if let Some(icon) = icon {
+            let ir = Rect::from_center_size(pos2(x + 9.0, rect.center().y), vec2(17.0, 17.0));
+            paint_icon(p, icon, ir, text_color);
+            x += icon_w;
+        }
+        p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, text_color);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Square button with only an icon, like the filter and grid buttons.
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, framed: bool, active: bool, tip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hov = resp.hovered();
+        if framed {
+            p.rect_filled(rect, 10.0, if hov || active { Color32::from_gray(64) } else { SURFACE2 });
+            p.rect_stroke(rect, 10.0, Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Inside);
+        } else if hov {
+            p.rect_filled(rect, 10.0, Color32::from_white_alpha(14));
+        }
+        let col = if active { ORANGE } else { TEXT };
+        paint_icon(p, icon, rect.shrink(size * 0.27), col);
+    }
+    resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Round orange floating button (bottom right of the Creator screen).
+pub fn fab(ui: &mut Ui, icon: Icon, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center() + vec2(0.0, 3.0), size / 2.0, Color32::from_black_alpha(90));
+    p.circle_filled(rect.center(), size / 2.0, if resp.hovered() { ORANGE_HOVER } else { ORANGE });
+    paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.42)), ON_ORANGE);
+    resp.on_hover_text("New add-on").on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn hash2(x: i32, y: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0xC2B2_AE3D);
+    h ^ (h >> 13)
+}
+
+/// Faint tiled pattern of blocky shapes behind the content.
+pub fn paint_pattern(p: &Painter, rect: Rect) {
+    let cell = 86.0;
+    let col = Color32::from_rgba_unmultiplied(255, 160, 40, 13);
+    let s = Stroke::new(1.4, col);
+    let p = p.with_clip_rect(rect);
+    let x0 = (rect.left() / cell).floor() as i32;
+    let y0 = (rect.top() / cell).floor() as i32;
+    let x1 = (rect.right() / cell).ceil() as i32;
+    let y1 = (rect.bottom() / cell).ceil() as i32;
+    for gy in y0..y1 {
+        for gx in x0..x1 {
+            let h = hash2(gx, gy);
+            let jx = (h % 30) as f32 - 15.0;
+            let jy = ((h >> 5) % 30) as f32 - 15.0;
+            let c = pos2(gx as f32 * cell + cell / 2.0 + jx, gy as f32 * cell + cell / 2.0 + jy);
+            let r = 13.0 + ((h >> 10) % 6) as f32;
+            match (h >> 16) % 6 {
+                0 => {
+                    // cube
+                    let t = c + vec2(0.0, -r);
+                    let rr = c + vec2(r * 0.87, -r * 0.5);
+                    let rb = c + vec2(r * 0.87, r * 0.5);
+                    let b = c + vec2(0.0, r);
+                    let lb = c + vec2(-r * 0.87, r * 0.5);
+                    let lt = c + vec2(-r * 0.87, -r * 0.5);
+                    p.add(Shape::closed_line(vec![t, rr, rb, b, lb, lt], s));
+                    p.add(Shape::line(vec![lt, c, rr], s));
+                    p.line_segment([c, b], s);
+                }
+                1 => {
+                    // pickaxe
+                    p.line_segment([c + vec2(-r * 0.8, r * 0.8), c + vec2(r * 0.4, -r * 0.4)], s);
+                    let pts: Vec<Pos2> = (0..=8)
+                        .map(|i| {
+                            let a = -2.6 + i as f32 * 0.25;
+                            c + vec2(r * 0.3, -r * 0.3) + vec2(a.cos(), a.sin()) * r * 0.9
+                        })
+                        .map(|q| pos2(q.x + r * 0.2, q.y + r * 0.2))
+                        .collect();
+                    p.add(Shape::line(pts, s));
+                }
+                2 => {
+                    // sword
+                    p.line_segment([c + vec2(-r * 0.6, r * 0.6), c + vec2(r * 0.8, -r * 0.8)], s);
+                    p.line_segment([c + vec2(-r * 0.55, r * 0.05), c + vec2(-r * 0.05, r * 0.55)], s);
+                }
+                3 => {
+                    // block
+                    let b = Rect::from_center_size(c, Vec2::splat(r * 1.5));
+                    p.rect_stroke(b, 2.0, s, StrokeKind::Inside);
+                    p.rect_stroke(b.shrink(r * 0.35), 1.0, s, StrokeKind::Inside);
+                }
+                4 => {
+                    // gem
+                    p.add(Shape::closed_line(
+                        vec![c + vec2(0.0, -r), c + vec2(r * 0.8, 0.0), c + vec2(0.0, r), c + vec2(-r * 0.8, 0.0)],
+                        s,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Paints an isometric block from a 32x16 texture (left half top face, right half side).
+pub fn paint_block(p: &Painter, tex: TextureId, center: Pos2, size: f32) {
+    let w = size;
+    let h = size;
+    let top = pos2(center.x, center.y - h / 2.0);
+    let r = pos2(center.x + w / 2.0, center.y - h / 4.0);
+    let b = pos2(center.x, center.y);
+    let l = pos2(center.x - w / 2.0, center.y - h / 4.0);
+    let down = vec2(0.0, h / 2.0);
+    p.add(Shape::ellipse_filled(
+        pos2(center.x, center.y + h / 2.0 + 6.0),
+        vec2(w * 0.42, h * 0.07),
+        Color32::from_black_alpha(110),
+    ));
+    let mut mesh = Mesh::with_texture(tex);
+    let mut quad = |pts: [Pos2; 4], uv: [Pos2; 4], shade: u8| {
+        let i = mesh.vertices.len() as u32;
+        for k in 0..4 {
+            mesh.vertices.push(egui::epaint::Vertex { pos: pts[k], uv: uv[k], color: Color32::from_gray(shade) });
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i, i + 2, i + 3);
+    };
+    // top: texture left half
+    quad([top, r, b, l], [pos2(0.0, 0.0), pos2(0.5, 0.0), pos2(0.5, 1.0), pos2(0.0, 1.0)], 255);
+    // left face
+    quad([l, b, b + down, l + down], [pos2(0.5, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.5, 1.0)], 205);
+    // right face
+    quad([b, r, r + down, b + down], [pos2(0.5, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.5, 1.0)], 160);
+    p.add(Shape::mesh(mesh));
+}
+
+pub fn heading(ui: &mut Ui, text: &str, size: f32) {
+    ui.label(egui::RichText::new(text).font(FontId::monospace(size)).color(TEXT).strong());
+}
+
+/// Text placed at `pos`, cut with "…" if wider than `max_w`.
+pub fn fit_text(p: &Painter, pos: Pos2, anchor: Align2, text: &str, font: FontId, color: Color32, max_w: f32) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    loop {
+        let t = if n == chars.len() {
+            text.to_string()
+        } else {
+            chars[..n].iter().collect::<String>().trim_end().to_string() + "…"
+        };
+        let g = p.layout_no_wrap(t, font.clone(), color);
+        if g.size().x <= max_w || n <= 1 {
+            let rect = anchor.anchor_size(pos, g.size());
+            p.galley(rect.min, g, color);
+            return;
+        }
+        n -= 1;
+    }
+}
