@@ -18,6 +18,8 @@ pub enum Make {
     Drawn(&'static str, &'static str),
     /// All four armor pieces of one material.
     ArmorSet(&'static str),
+    /// One armor piece in a set material: (helmet/chestplate/leggings/boots, material).
+    ArmorPiece(&'static str, &'static str),
     Block(&'static str),
     Entity(&'static str),
     Recipe(RecipeKind),
@@ -92,10 +94,18 @@ pub fn catalog() -> Vec<Category> {
         },
         Category {
             name: "Vanilla armor",
+            // Each piece on its own, then the whole set, for every material.
             entries: templates::ARMOR_TIERS
                 .iter()
                 .filter(|t| t.key != "custom")
-                .map(|t| e(t.name, "A full set of four armor pieces in this material.", ArmorSet(t.key)))
+                .flat_map(|t| {
+                    let mut v: Vec<Entry> = [("helmet", "Helmet"), ("chestplate", "Chestplate"), ("leggings", "Leggings"), ("boots", "Boots")]
+                        .into_iter()
+                        .map(|(k, n)| e(leak(format!("{} {n}", t.name)), "One armor piece in this material.", ArmorPiece(k, t.key)))
+                        .collect();
+                    v.push(e(leak(format!("{} full set", t.name)), "All four armor pieces in this material.", ArmorSet(t.key)));
+                    v
+                })
                 .collect(),
         },
         Category { name: "Items", entries: items },
@@ -148,8 +158,14 @@ pub fn has_tiers(make: &Make) -> bool {
 
 // ------------------------------------------------------------------ what each entry makes
 
+/// Entry names made at run time live as long as the app.
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
 pub fn item(make: &Make, tier: &str) -> Option<ItemDef> {
     Some(match make {
+        Make::ArmorPiece(k, t) => templates::build(k, t),
         Make::Item(k) => {
             let tp = templates::find(k)?;
             let tier = if templates::tiers_of(tp).iter().any(|t| t.key == tier) { tier } else { "iron" };
@@ -545,7 +561,7 @@ fn mob_face(def: &EntityDef) -> Pixels {
 
 pub fn picture(make: &Make, tier: &str) -> Pic {
     match make {
-        Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) => {
+        Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) | Make::ArmorPiece(..) => {
             let mut it = item(make, tier).unwrap_or_default();
             it.id = it.template.clone();
             Pic::Flat(templates::icon(&it))

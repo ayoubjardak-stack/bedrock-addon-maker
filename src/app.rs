@@ -330,8 +330,12 @@ pub fn style(ctx: &egui::Context) {
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
         w.corner_radius = egui::CornerRadius::same(8);
     }
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
+    // Always the dark look: on a Windows PC set to light mode, egui would otherwise use its
+    // light style, which made text boxes and menus white.
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
+    ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(10.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
         s.spacing.interact_size.y = 30.0;
@@ -379,8 +383,8 @@ impl AddonMakerApp {
         {
             let mut st = crate::gameart::store();
             st.library = root.join("library");
-            st.game = crate::gameart::GameArt::find(config.game_art.as_deref());
         }
+        crate::gameart::start_search(config.game_art.clone());
         Self {
             ws,
             ws_error,
@@ -937,7 +941,7 @@ impl AddonMakerApp {
                 Action::Make(slug, make, tier) => {
                     use crate::picker::Make;
                     match &make {
-                        Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) => {
+                        Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) | Make::ArmorPiece(..) => {
                             if let Some(def) = crate::picker::item(&make, &tier) {
                                 self.apply(ctx, vec![Action::AddItem(slug, Box::new(def))]);
                             }
@@ -1127,18 +1131,9 @@ impl AddonMakerApp {
             r.request_focus();
         }
         ui.add_space(8.0);
-        // Material for tools, weapons and armor.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("Material:").color(MUTED)).on_hover_text("For tools, weapons and armor");
-            for t in crate::templates::TOOL_TIERS.iter().map(|t| (t.key, t.name)).chain([("leather", "Leather"), ("chain", "Chainmail")]) {
-                let label = if t.0 == "custom" { "Your own" } else { t.1 };
-                if ui.selectable_label(st.tier == t.0, label).clicked() {
-                    st.tier = t.0.into();
-                }
-            }
-        });
-        ui.add_space(8.0);
+        // Ayub asked for no material choice here: tools, weapons and armor start as iron, and the
+        // editor changes their stats and texture.
+        ui.add_space(4.0);
         let h = ui.available_height();
         ui.horizontal_top(|ui| {
             // Categories on the left
@@ -1191,14 +1186,7 @@ impl AddonMakerApp {
                             for j in shown {
                                 let en = &c.entries[j];
                                 let (t, block) = tex[i][j];
-                                let mut name = en.name.to_string();
-                                if crate::picker::has_tiers(&en.make) {
-                                    if let Some(tr) = crate::templates::find(match &en.make { crate::picker::Make::Item(k) => k, _ => "" })
-                                        .and_then(|tp| crate::templates::tiers_of(tp).iter().find(|x| x.key == st.tier))
-                                    {
-                                        name = format!("{} {}", if tr.key == "custom" { "Your" } else { tr.name }, en.name);
-                                    }
-                                }
+                                let name = en.name.to_string();
                                 if pick_tile(ui, &name, t, block).on_hover_text(en.about).clicked() {
                                     actions.push(Action::Make(st.slug.clone(), en.make.clone(), st.tier.clone()));
                                 }
@@ -1517,13 +1505,23 @@ impl AddonMakerApp {
         let addons: Vec<(String, String)> = self.ws.as_ref().map(|w| w.addons.iter().map(|a| (a.slug.clone(), a.meta.name.clone())).collect()).unwrap_or_default();
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Add-on").color(MUTED));
-            egui::ComboBox::from_id_salt("creator_addon").selected_text(&addon.meta.name).width(220.0).show_ui(ui, |ui| {
-                for (s, n) in &addons {
-                    if ui.selectable_label(*s == slug, n).clicked() {
-                        actions.push(Action::Select(Some(s.clone())));
-                    }
-                }
+            ui.label(RichText::new("Add-on").size(16.0).color(MUTED));
+            // A big add-on picker, the same height as the buttons beside it.
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 40.0;
+                ui.spacing_mut().button_padding = vec2(14.0, 10.0);
+                egui::ComboBox::from_id_salt("creator_addon")
+                    .selected_text(RichText::new(&addon.meta.name).size(17.0).color(TEXT))
+                    .width(300.0)
+                    .height(420.0)
+                    .show_ui(ui, |ui| {
+                        ui.spacing_mut().button_padding = vec2(12.0, 9.0);
+                        for (s, n) in &addons {
+                            if ui.add_sized([300.0, 38.0], egui::Button::selectable(*s == slug, RichText::new(n).size(16.0))).clicked() {
+                                actions.push(Action::Select(Some(s.clone())));
+                            }
+                        }
+                    });
             });
             if button(ui, Look::Ghost, Some(Icon::Plus), "New addon", 0.0, 40.0).on_hover_text("Start another add-on. You name it when you export.").clicked() {
                 actions.push(Action::NewAddonNow);
@@ -2026,39 +2024,64 @@ impl AddonMakerApp {
                 }
             });
             section(ui, "Minecraft pictures");
-            let (found, count) = {
+            let (found, count, searching, report) = {
                 let st = crate::gameart::store();
-                (st.game.as_ref().map(|g| g.root.clone()), st.game.as_ref().map(|g| g.item_count()).unwrap_or(0))
+                (st.game.as_ref().map(|g| g.root.clone()), st.game.as_ref().map(|g| g.item_count()).unwrap_or(0), st.searching, st.report.clone())
             };
-            match &found {
-                Some(p) => {
-                    ui.label(RichText::new(format!("Using Minecraft's own item pictures from this PC ({count} found):")).color(MUTED));
-                    ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(13.0)).color(TEXT));
-                }
-                None => {
-                    ui.label(RichText::new("Minecraft's own pictures weren't found on this PC, so the app shows its drawn icons. Pick the game's folder if it is somewhere else.").color(accent()));
-                }
+            if searching {
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(accent()));
+                    ui.label(RichText::new("Looking for Minecraft on this PC...").color(MUTED));
+                });
+            } else if let Some(p) = &found {
+                ui.label(RichText::new(format!("Using Minecraft's own item pictures from this PC ({count} found):")).color(MUTED));
+                ui.label(RichText::new(p.display().to_string()).font(FontId::monospace(13.0)).color(TEXT));
+            } else {
+                ui.label(RichText::new("Minecraft's own pictures weren't found, so the app shows its drawn icons.").color(accent()));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "To use the real pictures, press Pick a folder and choose one of these:\n\
+                             1. The folder Minecraft is installed in, often C:\\XboxGames\\Minecraft for Windows\\Content.\n\
+                             2. Or Mojang's official sample resource pack: search for \"Mojang bedrock-samples\" on GitHub, download it as a zip, unzip it, and pick the unzipped folder. The app finds the resource_pack folder inside.",
+                        )
+                        .color(TEXT),
+                    )
+                    .wrap(),
+                );
+            }
+            if !report.is_empty() && !searching {
+                egui::CollapsingHeader::new(RichText::new("Places the app looked").color(MUTED)).id_salt("game_report").show(ui, |ui| {
+                    for line in &report {
+                        ui.add(egui::Label::new(RichText::new(line).font(FontId::monospace(12.5)).color(MUTED)).wrap());
+                    }
+                });
             }
             ui.horizontal(|ui| {
-                if button(ui, Look::Outline, Some(Icon::Folder), "Pick Minecraft's game folder", 0.0, 34.0).on_hover_text("Like C:\\XboxGames\\Minecraft for Windows").clicked() {
+                if button(ui, Look::Outline, Some(Icon::Folder), "Pick a folder", 0.0, 34.0).on_hover_text("Minecraft's install folder, or an unzipped resource pack").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         match crate::gameart::GameArt::open(&dir) {
                             Some(g) => {
-                                crate::gameart::store().game = Some(g);
+                                let n = g.item_count();
+                                {
+                                    let mut st = crate::gameart::store();
+                                    st.report = vec![format!("{}: found {n} item pictures", g.root.display())];
+                                    st.game = Some(g);
+                                }
                                 crate::gameart::forget_icons();
                                 self.config.game_art = Some(dir);
                                 self.config.save();
-                                self.toast(ctx, "Found Minecraft's pictures", false);
+                                self.toast(ctx, format!("Found {n} Minecraft item pictures"), false);
                             }
-                            None => self.toast(ctx, "No Minecraft pictures in that folder. Pick the folder Minecraft is installed in.", true),
+                            None => self.toast(ctx, "No item pictures in that folder. Pick the folder Minecraft is installed in, or an unzipped resource pack.", true),
                         }
                     }
                 }
                 if button(ui, Look::Ghost, None, "Look again", 0.0, 34.0).clicked() {
                     self.config.game_art = None;
                     self.config.save();
-                    crate::gameart::store().game = crate::gameart::GameArt::find(None);
-                    crate::gameart::forget_icons();
+                    crate::gameart::start_search(None);
                 }
             });
             ui.label(RichText::new("The pictures are only read from your own game, for the item pickers and the texture library. They aren't part of the app.").size(12.5).color(MUTED));

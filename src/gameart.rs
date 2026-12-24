@@ -25,23 +25,56 @@ fn candidates() -> Vec<PathBuf> {
     }
     #[cfg(windows)]
     {
-        for d in b'C'..=b'Z' {
-            let drive = format!("{}:\\", d as char);
-            for game in ["Minecraft for Windows", "Minecraft Preview for Windows"] {
-                out.push(PathBuf::from(&drive).join("XboxGames").join(game).join("Content"));
+        // Where Windows says the game is installed (the Store and the Xbox app both register it).
+        for name in ["Microsoft.MinecraftUWP", "Microsoft.MinecraftWindowsBeta"] {
+            use std::os::windows::process::CommandExt;
+            let script = format!("(Get-AppxPackage -Name {name} | Select-Object -First 1).InstallLocation");
+            if let Ok(o) = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .creation_flags(0x0800_0000)
+                .output()
+            {
+                let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !p.is_empty() {
+                    out.push(PathBuf::from(p));
+                }
             }
         }
-        for base in [r"C:\Program Files\WindowsApps", r"C:\Program Files\Microsoft Games"] {
+        for d in b'C'..=b'Z' {
+            let drive = PathBuf::from(format!("{}:\\", d as char));
+            if !drive.exists() {
+                continue;
+            }
+            // The Xbox app's game folder: XboxGames, or the name saved in the drive's .GamingRoot file.
+            let mut roots = vec![drive.join("XboxGames")];
+            if let Ok(b) = std::fs::read(drive.join(".GamingRoot")) {
+                let words: Vec<u16> = b.get(8..).unwrap_or_default().chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|w| *w != 0).collect();
+                let name = String::from_utf16_lossy(&words);
+                if !name.trim().is_empty() {
+                    roots.push(drive.join(name.trim()));
+                }
+            }
+            for root in roots {
+                if let Ok(rd) = std::fs::read_dir(&root) {
+                    for e in rd.flatten() {
+                        if e.file_name().to_string_lossy().to_lowercase().contains("minecraft") {
+                            out.push(e.path());
+                        }
+                    }
+                }
+            }
+        }
+        for base in [r"C:\Program Files\WindowsApps", r"C:\Program Files\Microsoft Games", r"C:\Program Files (x86)\Microsoft Games"] {
             if let Ok(rd) = std::fs::read_dir(base) {
                 for e in rd.flatten() {
-                    let n = e.file_name().to_string_lossy().to_lowercase();
-                    if n.starts_with("microsoft.minecraftuwp") || n.contains("minecraft") {
+                    if e.file_name().to_string_lossy().to_lowercase().contains("minecraft") {
                         out.push(e.path());
                     }
                 }
             }
         }
     }
+    out.dedup();
     out
 }
 
@@ -50,11 +83,37 @@ pub fn vanilla_in(dir: &Path) -> Option<PathBuf> {
     let tries = [
         dir.to_path_buf(),
         dir.join("vanilla"),
+        dir.join("resource_pack"),
         dir.join("resource_packs").join("vanilla"),
         dir.join("data").join("resource_packs").join("vanilla"),
         dir.join("Content").join("data").join("resource_packs").join("vanilla"),
     ];
-    tries.into_iter().find(|p| p.join("textures").join("items").is_dir())
+    tries.into_iter().find(|p| p.join("textures").join("items").is_dir()).or_else(|| search(dir, 6))
+}
+
+/// Looks deeper for a resource pack with item pictures, preferring one called vanilla.
+fn search(dir: &Path, depth: usize) -> Option<PathBuf> {
+    if depth == 0 {
+        return None;
+    }
+    let mut subs: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    subs.sort_by_key(|p| p.file_name().is_none_or(|n| !n.to_string_lossy().eq_ignore_ascii_case("vanilla")));
+    for p in &subs {
+        if p.join("textures").join("items").is_dir() && p.join("textures").join("item_texture.json").is_file() {
+            return Some(p.clone());
+        }
+    }
+    // Don't wander into big folders that can't hold the pack.
+    for p in subs {
+        let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ["textures", "sounds", "models", "behavior_packs", "skin_packs", "world_templates", "node_modules", ".git"].contains(&n.as_str()) {
+            continue;
+        }
+        if let Some(f) = search(&p, depth - 1) {
+            return Some(f);
+        }
+    }
+    None
 }
 
 fn pngs(dir: &Path) -> HashMap<String, PathBuf> {
@@ -96,8 +155,34 @@ impl GameArt {
     }
 
     /// Finds the game: the folder from Settings first, then where Windows installs it.
+    #[allow(dead_code)]
     pub fn find(picked: Option<&Path>) -> Option<GameArt> {
-        picked.map(Path::to_path_buf).into_iter().chain(candidates()).find_map(|p| GameArt::open(&p))
+        Self::find_with_report(picked).0
+    }
+
+    /// Like `find`, and also says what was found in each place it looked.
+    pub fn find_with_report(picked: Option<&Path>) -> (Option<GameArt>, Vec<String>) {
+        let mut report = vec![];
+        for p in picked.map(Path::to_path_buf).into_iter().chain(candidates()) {
+            match std::fs::read_dir(&p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => report.push(format!("{}: not there", p.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    report.push(format!("{}: Windows doesn't let other apps read this folder", p.display()))
+                }
+                Err(e) => report.push(format!("{}: can't be read ({e})", p.display())),
+                Ok(_) => match GameArt::open(&p) {
+                    Some(g) => {
+                        report.push(format!("{}: found {} item pictures", g.root.display(), g.item_count()));
+                        return (Some(g), report);
+                    }
+                    None => report.push(format!("{}: the folder is there, but no item pictures were found in it (the game may keep them packed)", p.display())),
+                },
+            }
+        }
+        if report.is_empty() {
+            report.push("No Minecraft install was found in the usual places.".into());
+        }
+        (None, report)
     }
 
     pub fn item_count(&self) -> usize {
@@ -181,6 +266,10 @@ pub fn library_pictures(dir: &Path) -> Vec<(String, PathBuf)> {
 #[derive(Default)]
 pub struct Store {
     pub game: Option<GameArt>,
+    /// True while the game is being looked for.
+    pub searching: bool,
+    /// Where it looked, and what it found there.
+    pub report: Vec<String>,
     /// The library folder (inside the workspace).
     pub library: PathBuf,
     /// Goes up each time the library changes, so screens reload it.
@@ -214,6 +303,19 @@ pub fn icon(ctx: &egui::Context, id: &str) -> egui::TextureId {
     let tid = t.id();
     s.cache.insert(key, t);
     tid
+}
+
+/// Looks for the game on its own thread, so the app opens at once.
+pub fn start_search(picked: Option<PathBuf>) {
+    store().searching = true;
+    std::thread::spawn(move || {
+        let (game, report) = GameArt::find_with_report(picked.as_deref());
+        let mut s = store();
+        s.game = game;
+        s.report = report;
+        s.searching = false;
+        s.cache.clear();
+    });
 }
 
 /// Forgets loaded pictures, after the game folder or an add-on's textures changed.
@@ -254,6 +356,15 @@ mod tests {
         assert!(g.path_for("glass").unwrap().ends_with("glass.png"));
         assert!(g.path_for("ruby:sword").is_none());
         assert!(g.path_for("netherite_ingot").is_none());
+        // Picking a folder above the pack, like an unzipped sample pack's parent, works too.
+        let outer = tempfile::tempdir().unwrap();
+        let pack = outer.path().join("bedrock-samples-main/resource_pack/textures");
+        std::fs::create_dir_all(pack.join("items")).unwrap();
+        std::fs::write(pack.join("items/diamond.png"), crate::art::item_placeholder_png("d")).unwrap();
+        std::fs::write(pack.join("item_texture.json"), "{\"texture_data\":{}}").unwrap();
+        assert!(GameArt::open(outer.path()).is_some(), "found two folders down");
+        let (_, report) = GameArt::find_with_report(Some(Path::new("/nonexistent-folder")));
+        assert!(report[0].contains("not there"));
         // Picking a deeper folder works too.
         assert!(GameArt::open(&t.path().join("Content/data")).is_some());
         assert!(GameArt::open(Path::new("/nonexistent")).is_none());
