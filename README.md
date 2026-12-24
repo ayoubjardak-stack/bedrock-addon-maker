@@ -139,4 +139,8 @@ The tests make add-ons in a temporary folder, run the MCP tools, drive Make with
 - `src/update.rs`: the auto updater
 - `installer/`: the NSIS installer script and build script
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 Not an official Minecraft product. Not approved by or connected to Mojang or Microsoft.
