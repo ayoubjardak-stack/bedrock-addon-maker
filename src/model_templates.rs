@@ -167,11 +167,11 @@ pub fn texture_for(key: &str) -> Pixels {
     let mut px = Pixels::new(256, 256);
     for y in 0..256 {
         for x in 0..256 {
-            let tile_x = x / 64;
+            let tile_x = x / 128;
             let tile_y = y / 32;
-            let idx = tile_y * 4 + tile_x;
+            let idx = tile_y * 2 + tile_x;
             let active = idx < p.cubes.len();
-            let edge = x % 64 < 2 || x % 64 > 61 || y % 32 < 2 || y % 32 > 29;
+            let edge = x % 128 < 2 || x % 128 > 125 || y % 32 < 2 || y % 32 > 29;
             let base = if active { p.color } else { [40, 44, 50, 255] };
             let color = if edge {
                 [20, 24, 30, 255]
