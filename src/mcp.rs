@@ -317,17 +317,19 @@ impl Server {
         if !parent_real.starts_with(&root) {
             return Err("The requested path resolves outside the selected pack.".into());
         }
-        if target.exists() {
-            let meta = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err("The requested path is not a regular file (symlinks are not allowed).".into());
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err("The requested path is not a regular file (symlinks are not allowed).".into());
+                }
+                let actual = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
+                if !actual.starts_with(&root) {
+                    return Err("The requested file resolves outside the selected pack.".into());
+                }
             }
-            let actual = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
-            if !actual.starts_with(&root) {
-                return Err("The requested file resolves outside the selected pack.".into());
-            }
-        } else if !create_parent {
-            return Err("That file does not exist.".into());
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create_parent => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("That file does not exist.".into()),
+            Err(e) => return Err(e.to_string()),
         }
         Ok((addon, root, target))
     }
@@ -565,7 +567,10 @@ impl Server {
                 let backup = if existed {
                     let pack_name = if pack.eq_ignore_ascii_case("rp") || pack.to_ascii_lowercase().contains("resource") { "RP" } else { "BP" };
                     let rel = safe_pack_relative(relative)?;
-                    let backup = addon.dir.join(".firemaker-agent-backups").join(pack_name).join(rel);
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                    let mut backup = addon.dir.join(".firemaker-agent-backups").join(pack_name).join(rel);
+                    let file_name = backup.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    backup.set_file_name(format!("{file_name}.{stamp}.bak"));
                     if let Some(parent) = backup.parent() {
                         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                     }
@@ -613,8 +618,8 @@ impl Server {
             "github_read_repo_file" => {
                 let (owner, repo) = repo_args(a)?;
                 let raw_path = need(a, "path")?;
-                let path = safe_pack_relative(raw_path)?;
-                let encoded_path = path.to_string_lossy().split('/').map(url_component).collect::<Vec<_>>().join("/");
+                let _ = safe_pack_relative(raw_path)?;
+                let encoded_path = raw_path.split('/').map(url_component).collect::<Vec<_>>().join("/");
                 let url = match arg(a, "ref") {
                     Some(r) => format!("https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}?ref={}", url_component(&github_ref(r)?)),
                     None => format!("https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}"),
