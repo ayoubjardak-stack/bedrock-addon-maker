@@ -292,7 +292,12 @@ impl Server {
         };
         let rel = safe_pack_relative(relative)?;
         let addon = self.addon(slug)?;
-        let root = std::fs::canonicalize(addon.dir.join(pack)).map_err(|e| format!("Couldn't open {pack}: {e}"))?;
+        let pack_dir = addon.dir.join(pack);
+        let pack_meta = std::fs::symlink_metadata(&pack_dir).map_err(|e| format!("Couldn't open {pack}: {e}"))?;
+        if pack_meta.file_type().is_symlink() || !pack_meta.is_dir() {
+            return Err("The selected pack folder must be a real directory, not a symlink.".into());
+        }
+        let root = std::fs::canonicalize(&pack_dir).map_err(|e| format!("Couldn't open {pack}: {e}"))?;
         let target = root.join(&rel);
 
         let parent_rel = rel.parent().unwrap_or_else(|| std::path::Path::new(""));
@@ -567,7 +572,7 @@ impl Server {
                 let backup = if existed {
                     let pack_name = if pack.eq_ignore_ascii_case("rp") || pack.to_ascii_lowercase().contains("resource") { "RP" } else { "BP" };
                     let rel = safe_pack_relative(relative)?;
-                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
                     let mut backup = addon.dir.join(".firemaker-agent-backups").join(pack_name).join(rel);
                     let file_name = backup.file_name().unwrap_or_default().to_string_lossy().to_string();
                     backup.set_file_name(format!("{file_name}.{stamp}.bak"));
