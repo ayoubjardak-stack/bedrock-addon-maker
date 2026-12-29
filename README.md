@@ -38,7 +38,11 @@ Files the app makes from a form are made again each time you save that form. Sha
 
 ### Make with AI (in the app)
 
-Press **Make with AI** on the Creator screen and describe what you want, like "a fire sword that sets mobs on fire, made from blaze rods". The AI makes it with the same tools the MCP server has, and you see each step as it happens. It works in the add-on you have open, or makes a new one.
+Press **Make with AI** on the Creator screen and describe what you want, like "a fire sword that sets mobs on fire, made from blaze rods". The AI works in the add-on you have open, or makes a new one, and you see its changes as steps.
+
+The agent can inspect the actual BP/RP files, read existing scripts and JSON, create or update pack files, and work with custom scripts, loot tables, spawn rules, models, animations, render controllers, attachables, functions and language resources. It uses the visual item/block/entity/recipe tools for standard parts and the file tools for custom Bedrock content. Before overwriting a file, it creates a timestamped backup inside that add-on's `.firemaker-agent-backups` folder. It runs the add-on checker at the end and reports remaining issues.
+
+In **Settings > AI helper > Agent permissions**, public GitHub research can be enabled as a read-only capability. The agent can search public repositories, inspect repository file trees and read source files; it does not access private repositories, push commits, create pull requests, or run GitHub Actions. Deleting parts, exporting add-ons and installing into Minecraft are separate opt-in permissions.
 
 In **Settings > AI helper**, pick a provider, add its API key and choose a model, then press **Test**:
 
@@ -68,7 +72,7 @@ Claude requests (except Haiku) turn on Claude's server-side fallback (`fallbacks
 }
 ```
 
-Tools: `list_addons`, `list_templates`, `create_addon`, `get_part`, `add_item`, `add_block`, `add_entity`, `add_recipe`, `edit_part`, `delete_part`, `set_texture`, `add_tick_function`, `set_pack`, `check_addon`, `export_addon`, `install_addon`. When the app is open, it shows the AI's changes by itself.
+Tools: `list_addons`, `list_templates`, `create_addon`, `get_part`, `add_item`, `add_block`, `add_entity`, `add_recipe`, `edit_part`, `delete_part`, `set_texture`, `add_tick_function`, `set_pack`, `list_pack_files`, `read_pack_file`, `write_pack_file`, `github_search_repositories`, `github_list_repo_tree`, `github_read_repo_file`, `check_addon`, `export_addon`, `install_addon`. GitHub tools read public content only. The in-app agent's available tools are filtered by the permissions in Settings; the standalone MCP server retains its full tool list. When the app is open, it shows the AI's changes by itself.
 
 ### Skill
 

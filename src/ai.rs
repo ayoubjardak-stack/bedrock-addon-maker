@@ -1,7 +1,7 @@
 //! The AI helper: you describe what you want, and Claude makes it with the
 //! same tools the MCP server gives other AIs.
 
-use crate::mcp::{tools, Server};
+use crate::mcp::{tools_for_access, Server, ToolAccess};
 use crate::project::Workspace;
 use anthropic::types::beta::messages::{
     BetaContentBlock, BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool, BetaToolInputSchema,
@@ -58,6 +58,8 @@ pub struct Setup {
     pub model: String,
     pub base_url: String,
     pub key: String,
+    /// Capabilities granted by the user in Settings > AI helper.
+    pub access: ToolAccess,
 }
 
 /// What the helper sends back to the app while it works.
@@ -69,18 +71,18 @@ pub enum Note {
     Failed(String),
 }
 
-const SYSTEM: &str = "You make Minecraft Bedrock add-ons inside the Fire Maker app, using its tools. \
-The person describes what they want in plain words, often short and with spelling mistakes; work out what they mean. \
-Call list_templates first to see the templates, materials, looks and texture names, then build what they asked for \
-in the add-on you are given (make a new one with create_addon only if none is given or they ask for a new one). \
-Pick sensible numbers (damage, durability, speed) that fit Minecraft. Give items a crafting recipe when it makes sense. \
-Run check_addon at the end and fix what it finds. Do not export or install. \
-Finish with two or three short, plain sentences on what you made, with the /give commands.";
+const SYSTEM: &str = "You are Fire Maker's Minecraft Bedrock development agent. Build complete, coherent add-ons using the tools provided by Fire Maker. \
+Understand short or misspelled requests and turn them into a practical implementation. First inspect the target add-on with list_addons, list_templates, list_pack_files and read_pack_file as needed. \
+Before editing, identify which files and parts are relevant. Preserve unrelated user files and existing behavior. Use add_item, add_block, add_entity and add_recipe for standard content, and use write_pack_file for custom scripts, loot tables, spawn rules, geometry, animations, render controllers, attachables, functions, language files and other valid pack resources. \
+Use the app's existing JSON models and templates where possible. When you need examples or current references, use the read-only public GitHub tools if they are available; prefer official documentation and reputable repositories, inspect the license, and adapt examples instead of copying large code blocks. GitHub access is read-only. \
+When updating an existing file, read it first. write_pack_file automatically stores a backup before overwriting. Do not overwrite unrelated files, do not delete existing parts unless the user explicitly asks, and never invent file paths or unsupported Bedrock components. \
+Plan the work internally, then implement it in small steps. Keep namespaced identifiers consistent across items, blocks, recipes, loot tables, scripts and references. Set the required pack dependencies and Script API settings when scripts are used. \
+At the end, run check_addon, inspect the reported issues, fix problems you can safely fix, then run check_addon again. Do not export or install unless the user has enabled that access and explicitly requested it. Never claim the add-on was tested in Minecraft unless an actual game test was performed. \
+Finish with a concise report of what you created, files changed, remaining warnings, and useful /give commands.";
 
-fn tool_list() -> Vec<BetaTool> {
-    let Value::Array(list) = tools() else { return vec![] };
+fn tool_list(access: &ToolAccess) -> Vec<BetaTool> {
+    let Value::Array(list) = tools_for_access(access) else { return vec![] };
     list.into_iter()
-        .filter(|t| !matches!(t["name"].as_str(), Some("export_addon" | "install_addon")))
         .filter_map(|t| {
             let schema = BetaToolInputSchema::try_from(t["inputSchema"].clone()).ok()?;
             Some(BetaTool::new(t["name"].as_str()?, schema).description(t["description"].as_str().unwrap_or_default()))
@@ -103,6 +105,11 @@ fn step_text(name: &str, input: &Value, ok: bool) -> String {
         "set_texture" => format!("Set the texture of {}", s("id")),
         "add_tick_function" => format!("Added the tick function {}", s("name")),
         "set_pack" => "Changed the add-on's details".to_string(),
+        "write_pack_file" => format!("Wrote the pack file {}", s("path")),
+        "github_search_repositories" => "Searched public GitHub repositories".to_string(),
+        "github_list_repo_tree" => "Inspected a public GitHub repository".to_string(),
+        "github_read_repo_file" => format!("Read a GitHub file {}", s("path")),
+        "list_pack_files" | "read_pack_file" => return String::new(),
         "check_addon" => "Checked the add-on".to_string(),
         other => other.to_string(),
     };
@@ -116,7 +123,7 @@ fn first_ask(prompt: String, addon: &Option<String>) -> String {
     }
 }
 
-async fn run(client: Client, model: &str, mut server: Server, prompt: String, addon: Option<String>, tx: &Sender<Note>) -> Result<String, String> {
+async fn run(client: Client, model: &str, mut server: Server, prompt: String, addon: Option<String>, access: &ToolAccess, tx: &Sender<Note>) -> Result<String, String> {
     let ask = first_ask(prompt, &addon);
     let model = if model.trim().is_empty() { MODEL } else { model.trim() };
     let mut params = MessageCreateParams::new(model, [BetaMessageParam::user(ask)], 16000)
@@ -126,10 +133,10 @@ async fn run(client: Client, model: &str, mut server: Server, prompt: String, ad
     if !model.starts_with("claude-haiku") {
         params = params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default);
     }
-    for t in tool_list() {
+    for t in tool_list(access) {
         params = params.add_tool(t);
     }
-    for _ in 0..40 {
+    for _ in 0..80 {
         let mut reply = client.beta().messages().create(&params).await.map_err(friendly)?;
         // Calls and thinking before a fallback block came from a model that refused.
         if let Some(cut) = reply.content.iter().rposition(|b| b.kind() == "fallback") {
@@ -146,7 +153,7 @@ async fn run(client: Client, model: &str, mut server: Server, prompt: String, ad
                 let results: Vec<_> = reply
                     .tool_uses()
                     .map(|call| {
-                        let out = server.call(&call.name, &call.input);
+                        let out = server.call_with_access(&call.name, &call.input, access);
                         let line = step_text(&call.name, &call.input, out.is_ok());
                         if !line.is_empty() {
                             let _ = tx.send(Note::Step(line));
@@ -166,7 +173,7 @@ async fn run(client: Client, model: &str, mut server: Server, prompt: String, ad
             other => return Err(format!("Claude stopped early ({other:?}).")),
         }
     }
-    Err("Stopped after 40 steps. What was made so far is saved.".into())
+    Err("Stopped after 80 steps. What was made so far is saved.".into())
 }
 
 /// Puts an API failure in plain words.
@@ -189,10 +196,9 @@ const NO_KEY: &str = "No Claude API key yet. Add one in Settings, under AI helpe
 
 // ---------------------------------------------------------------- other providers
 
-fn openai_tools() -> Vec<Value> {
-    let Value::Array(list) = tools() else { return vec![] };
+fn openai_tools(access: &ToolAccess) -> Vec<Value> {
+    let Value::Array(list) = tools_for_access(access) else { return vec![] };
     list.into_iter()
-        .filter(|t| !matches!(t["name"].as_str(), Some("export_addon" | "install_addon")))
         .map(|t| serde_json::json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } }))
         .collect()
 }
@@ -259,8 +265,8 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
         return Err("Pick a model in Settings, under AI helper.".into());
     }
     let mut messages = vec![serde_json::json!({ "role": "system", "content": SYSTEM }), serde_json::json!({ "role": "user", "content": first_ask(prompt, &addon) })];
-    let tools = openai_tools();
-    for _ in 0..40 {
+    let tools = openai_tools(&setup.access);
+    for _ in 0..80 {
         let body = serde_json::json!({ "model": setup.model.trim(), "messages": messages, "tools": tools, "tool_choice": "auto" });
         let v = post(setup, "/chat/completions", &body).await?;
         let choice = &v["choices"][0];
@@ -282,7 +288,7 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
             let args = c["function"]["arguments"].as_str().unwrap_or("{}");
             let content = match serde_json::from_str::<Value>(args) {
                 Ok(input) => {
-                    let out = server.call(&name, &input);
+                    let out = server.call_with_access(&name, &input, &setup.access);
                     let line = step_text(&name, &input, out.is_ok());
                     if !line.is_empty() {
                         let _ = tx.send(Note::Step(line));
@@ -297,7 +303,7 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
             messages.push(serde_json::json!({ "role": "tool", "tool_call_id": c["id"], "content": content }));
         }
     }
-    Err("Stopped after 40 steps. What was made so far is saved.".into())
+    Err("Stopped after 80 steps. What was made so far is saved.".into())
 }
 
 /// Sends one tiny request to see that the key and model work.
@@ -348,7 +354,7 @@ pub fn start(setup: Setup, prompt: String, addon: Option<String>, root: PathBuf,
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| e.to_string())?;
             if setup.provider == "claude" || setup.provider.is_empty() {
                 let client = claude_client(&setup.key)?;
-                rt.block_on(run(client, &setup.model, server, prompt, addon, &tx))
+                rt.block_on(run(client, &setup.model, server, prompt, addon, &setup.access, &tx))
             } else {
                 if provider(&setup.provider).needs_key && setup.key.trim().is_empty() {
                     return Err(format!("No {} API key yet. Add one in Settings, under AI helper.", provider(&setup.provider).name));
@@ -390,7 +396,7 @@ mod tests {
         api.push_message(BetaMessage::mock("Made Fire Sword. /give @s ayub:fire_sword"));
         let (tx, rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let out = rt.block_on(run(api.client(), MODEL, server, "a fire sword".into(), None, &tx)).unwrap();
+        let out = rt.block_on(run(api.client(), MODEL, server, "a fire sword".into(), None, &ToolAccess::default(), &tx)).unwrap();
         assert!(out.contains("Fire Sword"));
         let steps: Vec<String> = rx.try_iter().filter_map(|n| if let Note::Step(s) = n { Some(s) } else { None }).collect();
         assert_eq!(steps[0], "Made the add-on Fire Pack");
@@ -417,7 +423,7 @@ mod tests {
         api.push_api_error(401, anthropic::types::shared::ErrorType::Authentication, "invalid x-api-key");
         let (tx, _rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &tx)).unwrap_err();
+        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &ToolAccess::default(), &tx)).unwrap_err();
         assert!(err.contains("refused the API key"), "{err}");
     }
 
@@ -465,7 +471,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         let server = Server { ws: Workspace::open(dir.path()).unwrap(), minecraft: None, author: "Ayub".into() };
-        let setup = Setup { provider: "custom".into(), model: "some-model".into(), base_url: url, key: "k".into() };
+        let setup = Setup { provider: "custom".into(), model: "some-model".into(), base_url: url, key: "k".into(), access: ToolAccess::default() };
         let (tx, _rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let out = rt.block_on(run_openai(&setup, server, "an ice sword".into(), None, &tx)).unwrap();
@@ -483,8 +489,9 @@ mod tests {
 
     #[test]
     fn every_tool_schema_is_accepted() {
-        let n = super::tool_list().len();
-        let all = super::tools().as_array().unwrap().len();
-        assert_eq!(n, all - 2, "a tool schema was refused");
+        let access = ToolAccess { github_read: true, delete_parts: true, export: true, install: true };
+        let n = super::tool_list(&access).len();
+        let all = tools_for_access(&access).as_array().unwrap().len();
+        assert_eq!(n, all, "a tool schema was refused");
     }
 }

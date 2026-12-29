@@ -104,6 +104,18 @@ struct Config {
     /// A GitHub token, so the updater can read releases of a private repo.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     github_token: String,
+    /// Let the in-app agent read public GitHub repositories (read-only).
+    #[serde(default)]
+    ai_allow_github: bool,
+    /// Let the in-app agent delete existing add-on parts.
+    #[serde(default)]
+    ai_allow_delete: bool,
+    /// Let the in-app agent export .mcaddon files.
+    #[serde(default)]
+    ai_allow_export: bool,
+    /// Let the in-app agent install packs into this PC's Minecraft folder.
+    #[serde(default)]
+    ai_allow_install: bool,
 }
 
 /// Where the updater is.
@@ -151,6 +163,12 @@ impl Config {
             model: self.ai_models.get(p).cloned().unwrap_or_else(|| if p == "claude" { crate::ai::MODEL.to_string() } else { String::new() }),
             base_url: self.ai_urls.get(p).cloned().unwrap_or_default(),
             key: self.ai_keys.get(p).cloned().unwrap_or_default(),
+            access: crate::mcp::ToolAccess {
+                github_read: self.ai_allow_github,
+                delete_parts: self.ai_allow_delete,
+                export: self.ai_allow_export,
+                install: self.ai_allow_install,
+            },
         }
     }
 
@@ -636,8 +654,29 @@ impl AddonMakerApp {
                     None => {}
                 }
             });
+            ui.add_space(12.0);
+            ui.separator();
+            ui.label(RichText::new("Agent permissions").color(TEXT).strong());
+            ui.label(RichText::new("Pack-file reading and writing is available so the agent can build scripts and custom Bedrock files. Existing files are backed up before the agent overwrites them.").size(12.5).color(MUTED));
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut self.config.ai_allow_github, "Read public GitHub repositories").on_hover_text("Read-only repository search, file lists and source files. No GitHub token or GitHub Actions access.").changed() {
+                    changed = true;
+                }
+                if ui.checkbox(&mut self.config.ai_allow_delete, "Allow deleting add-on parts").on_hover_text("Adds delete_part to the agent's available tools.").changed() {
+                    changed = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(&mut self.config.ai_allow_export, "Allow exporting add-ons").on_hover_text("Adds export_addon to the agent's available tools.").changed() {
+                    changed = true;
+                }
+                if ui.checkbox(&mut self.config.ai_allow_install, "Allow installing into Minecraft").on_hover_text("Adds install_addon to the agent's available tools.").changed() {
+                    changed = true;
+                }
+            });
             ui.add_space(6.0);
-            ui.label(RichText::new("Keys stay on this PC, saved as plain text in the app's settings file. A key is only sent to its own provider. Each request costs a little on that account.").size(12.5).color(MUTED));
+            ui.label(RichText::new("GitHub access is public and read-only. Deleting, exporting and installing are disabled until you enable them here.").size(12.5).color(MUTED));
+
         });
         if changed {
             self.config.save();
