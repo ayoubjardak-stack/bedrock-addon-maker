@@ -2216,7 +2216,10 @@ impl AddonMakerApp {
                 });
             }
             ui.horizontal(|ui| {
-                if button(ui, Look::Outline, Some(Icon::Folder), "Pick a folder", 0.0, 34.0).on_hover_text("Minecraft's install folder, or an unzipped resource pack").clicked() {
+                if button(ui, Look::Outline, Some(Icon::Folder), "Pick a folder", 0.0, 34.0)
+                    .on_hover_text("Minecraft's install folder, or the resource_pack folder inside an extracted Mojang bedrock-samples checkout.")
+                    .clicked()
+                {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         match crate::gameart::GameArt::open(&dir) {
                             Some(g) => {
