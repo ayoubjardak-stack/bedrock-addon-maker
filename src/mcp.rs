@@ -766,4 +766,57 @@ mod tests {
         assert!(t["content"][0]["text"].as_str().unwrap().contains("mace"));
         assert_eq!(b64("aGk=").unwrap(), b"hi");
     }
+
+    #[test]
+    fn agent_can_read_write_and_back_up_pack_files() {
+        let (_d, mut s) = server();
+        let r = call(&mut s, "create_addon", json!({ "name": "File Tools Mod" }));
+        assert_eq!(r["isError"], false, "{r}");
+
+        let first = call(&mut s, "write_pack_file", json!({
+            "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js",
+            "content": "console.warn('first version');"
+        }));
+        assert_eq!(first["isError"], false, "{first}");
+
+        let second = call(&mut s, "write_pack_file", json!({
+            "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js",
+            "content": "console.warn('second version');"
+        }));
+        assert_eq!(second["isError"], false, "{second}");
+        let info: Value = serde_json::from_str(second["content"][0]["text"].as_str().unwrap()).unwrap();
+        let backup = info["backup"].as_str().expect("overwriting a file should make a backup");
+        assert!(std::fs::read_to_string(backup).unwrap().contains("first version"));
+
+        let read = call(&mut s, "read_pack_file", json!({
+            "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js"
+        }));
+        assert_eq!(read["isError"], false, "{read}");
+        assert!(read["content"][0]["text"].as_str().unwrap().contains("second version"));
+
+        let list = call(&mut s, "list_pack_files", json!({ "addon": "File Tools Mod", "pack": "BP" }));
+        assert_eq!(list["isError"], false, "{list}");
+        assert!(list["content"][0]["text"].as_str().unwrap().contains("scripts/main.js"));
+
+        let escape = call(&mut s, "write_pack_file", json!({
+            "addon": "File Tools Mod", "pack": "BP", "path": "../outside.txt", "content": "not allowed"
+        }));
+        assert_eq!(escape["isError"], true);
+    }
+
+    #[test]
+    fn in_app_agent_permissions_hide_and_block_sensitive_tools() {
+        let (_d, mut s) = server();
+        let access = ToolAccess::default();
+        let names: Vec<String> = tools_for_access(&access).as_array().unwrap().iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        assert!(!names.iter().any(|n| n == "delete_part" || n == "export_addon" || n == "install_addon"));
+        assert!(!names.iter().any(|n| n.starts_with("github_")));
+        assert!(names.iter().any(|n| n == "write_pack_file"));
+
+        assert!(s.call_with_access("delete_part", &json!({}), &access).is_err());
+        assert!(s.call_with_access("export_addon", &json!({}), &access).is_err());
+        assert!(s.call_with_access("install_addon", &json!({}), &access).is_err());
+        assert!(s.call_with_access("github_search_repositories", &json!({ "query": "minecraft bedrock" }), &access).is_err());
+    }
 }
