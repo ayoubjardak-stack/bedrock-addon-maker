@@ -2333,9 +2333,10 @@ impl AddonMakerApp {
         let view = match view {
             View::Blockbench(editor) => {
                 ui.add_space(8.0);
+                let mut back_to_editor = false;
                 ui.horizontal(|ui| {
                     if button(ui, Look::Outline, Some(Icon::Back), "Back to model editor", 0.0, 36.0).clicked() {
-                        self.view = View::Part(editor);
+                        back_to_editor = true;
                     }
                     if button(ui, Look::Ghost, Some(Icon::Up), "Reload Blockbench", 0.0, 36.0).clicked() {
                         if let Some(webview) = self.blockbench.as_mut() {
@@ -2344,26 +2345,30 @@ impl AddonMakerApp {
                     }
                     ui.label(RichText::new("Blockbench is running inside Fire Maker.").size(12.5).color(MUTED));
                 });
+                if back_to_editor {
+                    self.view = View::Part(editor);
+                    return;
+                }
                 ui.add_space(8.0);
-                if matches!(self.view, View::Home) {
-                    if let Some(webview) = self.blockbench.as_mut() {
-                        let size = ui.available_size();
-                        let _response = webview.ui(ui, size);
-                    } else {
-                        Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(18.0).show(ui, |ui| {
-                            ui.label(RichText::new("Embedded Blockbench is unavailable in this build.").strong().color(TEXT));
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(self.blockbench_error.as_deref().unwrap_or("The browser engine could not be started.")).color(MUTED));
-                            ui.add_space(10.0);
-                            if button(ui, Look::Outline, Some(Icon::Open), "Return to model editor", 0.0, 34.0).clicked() {
-                                self.view = View::Part(editor);
-                            }
-                        });
+                if let Some(webview) = self.blockbench.as_mut() {
+                    let size = ui.available_size();
+                    let _response = webview.ui(ui, size);
+                } else {
+                    Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(18.0).show(ui, |ui| {
+                        ui.label(RichText::new("Embedded Blockbench is unavailable in this build.").strong().color(TEXT));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(self.blockbench_error.as_deref().unwrap_or("The browser engine could not be started.")).color(MUTED));
+                        ui.add_space(10.0);
+                        if button(ui, Look::Outline, Some(Icon::Back), "Return to model editor", 0.0, 34.0).clicked() {
+                            back_to_editor = true;
+                        }
+                    });
+                    if back_to_editor {
+                        self.view = View::Part(editor);
+                        return;
                     }
                 }
-                if matches!(self.view, View::Home) {
-                    self.view = View::Blockbench(editor);
-                }
+                self.view = View::Blockbench(editor);
                 return;
             }
             other => other,
