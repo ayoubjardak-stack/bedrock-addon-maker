@@ -2339,10 +2339,11 @@ impl AddonMakerApp {
     fn editor_view(&mut self, ui: &mut Ui, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let view = std::mem::replace(&mut self.view, View::Home);
         let view = match view {
-            View::Blockbench(editor) => {
+            View::Blockbench(mut editor) => {
                 ui.add_space(8.0);
                 let mut back_to_editor = false;
-                ui.horizontal(|ui| {
+                let mut import_updated = false;
+                ui.horizontal_wrapped(|ui| {
                     if button(ui, Look::Outline, Some(Icon::Back), "Back to model editor", 0.0, 36.0).clicked() {
                         back_to_editor = true;
                     }
@@ -2351,11 +2352,52 @@ impl AddonMakerApp {
                             webview.reload();
                         }
                     }
+                    if button(ui, Look::Outline, Some(Icon::Import), "Import updated model", 0.0, 36.0)
+                        .on_hover_text("After exporting a Bedrock .geo.json file from Blockbench, import it here to update this entity.")
+                        .clicked()
+                    {
+                        import_updated = true;
+                    }
                     ui.label(RichText::new("Blockbench is running inside Fire Maker.").size(12.5).color(MUTED));
                 });
                 if back_to_editor {
                     self.view = View::Part(editor);
                     return;
+                }
+                if import_updated {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Blockbench Bedrock model", &["json"]).pick_file() {
+                        let texture_path = rfd::FileDialog::new().add_filter("Model texture (optional)", &["png"]).pick_file();
+                        if let (Some(addon), PartDef::Entity(entity)) = (
+                            self.ws.as_ref().and_then(|ws| ws.get(&editor.slug)).cloned(),
+                            &mut editor.draft,
+                        ) {
+                            match crate::editor::replace_model_from_file(&addon, entity, &path, texture_path.as_deref()) {
+                                Ok((bones, size)) => {
+                                    editor.geo_bones = bones;
+                                    editor.geo_size = size;
+                                    if let Some((_, painter)) = editor.painters.first_mut() {
+                                        if let Some(texture) = texture_path.as_ref() {
+                                            if let Ok(bytes) = std::fs::read(texture) {
+                                                if let Some(px) = art::Pixels::from_png(&bytes) {
+                                                    painter.replace_with(px);
+                                                }
+                                            }
+                                        } else {
+                                            painter.resize(size[0] as usize, size[1] as usize);
+                                        }
+                                    }
+                                    editor.error = None;
+                                    self.toast(ctx, "Updated the model in this add-on.", false);
+                                }
+                                Err(error) => {
+                                    editor.error = Some(error.clone());
+                                    self.toast(ctx, error, true);
+                                }
+                            }
+                        } else {
+                            self.toast(ctx, "The active editor is not an entity model.", true);
+                        }
+                    }
                 }
                 ui.add_space(8.0);
                 if let Some(webview) = self.blockbench.as_mut() {
