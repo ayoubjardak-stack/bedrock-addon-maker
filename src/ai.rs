@@ -8,8 +8,11 @@ use anthropic::types::beta::messages::{
 };
 use anthropic::{ApiErrorKind, CallError, Client};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 /// The default Claude model.
 pub const MODEL: &str = "claude-opus-5-6";
@@ -69,20 +72,22 @@ pub struct Setup {
 
 /// What the helper sends back to the app while it works.
 pub enum Note {
-    /// A step, like "Added Ruby Sword".
-    Step(String),
+    /// A step, like "Added Ruby Sword", and whether it worked.
+    Step(String, bool),
     /// Finished, with Claude's last words.
     Done(String),
     Failed(String),
 }
 
 const SYSTEM: &str = "You are Fire Maker's Minecraft Bedrock development agent. Build complete, coherent add-ons using the tools provided by Fire Maker. \
-Understand short or misspelled requests and turn them into a practical implementation. First inspect the target add-on with list_addons, list_templates, list_pack_files and read_pack_file as needed. \
+Understand short or misspelled requests and turn them into a practical implementation. First inspect the target add-on with list_addons, inspect_addon, list_templates, list_pack_files and read_pack_file as needed. inspect_addon shows the manifests, dependencies and Script API modules; use it to diagnose why packs don't load or link. \
+To change an existing texture, read it with read_texture, edit the rows, and save it with set_texture. \
 Before editing, identify which files and parts are relevant. Preserve unrelated user files and existing behavior. Use add_item, add_block, add_entity and add_recipe for standard content, and use write_pack_file for custom scripts, loot tables, spawn rules, geometry, animations, render controllers, attachables, functions, language files and other valid pack resources. \
 Use the app's existing JSON models and templates where possible. When you need examples or current references, use the read-only public GitHub tools if they are available; prefer official documentation and reputable repositories, inspect the license, and adapt examples instead of copying large code blocks. GitHub access is read-only. \
 When updating an existing file, read it first. write_pack_file automatically stores a backup before overwriting. Do not overwrite unrelated files, do not delete existing parts unless the user explicitly asks, and never invent file paths or unsupported Bedrock components. \
 Plan the work internally, then implement it in small steps. Keep namespaced identifiers consistent across items, blocks, recipes, loot tables, scripts and references. Set the required pack dependencies and Script API settings when scripts are used. \
 At the end, run check_addon, inspect the reported issues, fix problems you can safely fix, then run check_addon again. Do not export or install unless the user has enabled that access and explicitly requested it. Never claim the add-on was tested in Minecraft unless an actual game test was performed. \
+If a tool returns an error, say so plainly in your report; never say something worked when its tool call failed. \
 Finish with a concise report of what you created, files changed, remaining warnings, and useful /give commands.";
 
 fn tool_list(access: &ToolAccess) -> Vec<BetaTool> {
@@ -114,16 +119,55 @@ fn step_text(name: &str, input: &Value, ok: bool) -> String {
         "github_search_repositories" => "Searched public GitHub repositories".to_string(),
         "github_list_repo_tree" => "Inspected a public GitHub repository".to_string(),
         "github_read_repo_file" => format!("Read a GitHub file {}", s("path")),
-        "list_pack_files" | "read_pack_file" => return String::new(),
+        "list_pack_files" | "read_pack_file" | "inspect_addon" | "read_texture" => return String::new(),
         "check_addon" => "Checked the add-on".to_string(),
         other => other.to_string(),
     };
     if ok {
         what
     } else {
-        format!("{what} (failed, trying again)")
+        format!("{what} (failed)")
     }
 }
+
+/// Runs one tool call for the helper, reports it, and stops a helper that keeps repeating a
+/// step that fails, or that the person asked to stop.
+struct Steps<'a> {
+    access: &'a ToolAccess,
+    tx: &'a Sender<Note>,
+    stop: &'a AtomicBool,
+    fails: HashMap<String, u32>,
+}
+
+impl Steps<'_> {
+    fn stopped(&self) -> Result<(), String> {
+        if self.stop.load(Ordering::Relaxed) {
+            Err(STOPPED.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn call(&mut self, server: &mut Server, name: &str, input: &Value) -> Result<Result<Value, String>, String> {
+        self.stopped()?;
+        let out = server.call_with_access(name, input, self.access);
+        let line = step_text(name, input, out.is_ok());
+        if !line.is_empty() {
+            let _ = self.tx.send(Note::Step(line, out.is_ok()));
+        }
+        if let Err(e) = &out {
+            let key = format!("{name} {input}");
+            let n = self.fails.entry(key).or_insert(0);
+            *n += 1;
+            if *n >= 3 {
+                return Err(format!("Stopped because the same step failed three times: {e}. What was made so far is saved."));
+            }
+        }
+        Ok(out)
+    }
+}
+
+const STOPPED: &str = "Stopped, as you asked. What was made so far is saved.";
 
 fn first_ask(prompt: String, addon: &Option<String>) -> String {
     match addon {
@@ -132,15 +176,8 @@ fn first_ask(prompt: String, addon: &Option<String>) -> String {
     }
 }
 
-async fn run(
-    client: Client,
-    model: &str,
-    mut server: Server,
-    prompt: String,
-    addon: Option<String>,
-    access: &ToolAccess,
-    tx: &Sender<Note>,
-) -> Result<String, String> {
+async fn run(client: Client, model: &str, mut server: Server, prompt: String, addon: Option<String>, steps: &mut Steps<'_>) -> Result<String, String> {
+    let access = steps.access;
     let ask = first_ask(prompt, &addon);
     let model = if model.trim().is_empty() { MODEL } else { model.trim() };
     let mut params = MessageCreateParams::new(model, [BetaMessageParam::user(ask)], 16000)
@@ -154,7 +191,9 @@ async fn run(
         params = params.add_tool(t);
     }
     for _ in 0..80 {
+        steps.stopped()?;
         let mut reply = client.beta().messages().create(&params).await.map_err(friendly)?;
+        steps.stopped()?;
         // Calls and thinking before a fallback block came from a model that refused.
         if let Some(cut) = reply.content.iter().rposition(|b| b.kind() == "fallback") {
             let mut i = 0;
@@ -167,20 +206,13 @@ async fn run(
         reply.content.retain(|b| !matches!(b, BetaContentBlock::Text(t) if t.text.is_empty()));
         match reply.stop_reason {
             Some(BetaStopReason::ToolUse) => {
-                let results: Vec<_> = reply
-                    .tool_uses()
-                    .map(|call| {
-                        let out = server.call_with_access(&call.name, &call.input, access);
-                        let line = step_text(&call.name, &call.input, out.is_ok());
-                        if !line.is_empty() {
-                            let _ = tx.send(Note::Step(line));
-                        }
-                        match out {
-                            Ok(v) => call.result(serde_json::to_string_pretty(&v).unwrap_or_default()),
-                            Err(e) => call.error_result(e),
-                        }
-                    })
-                    .collect();
+                let mut results = vec![];
+                for call in reply.tool_uses() {
+                    results.push(match steps.call(&mut server, &call.name, &call.input)? {
+                        Ok(v) => call.result(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                        Err(e) => call.error_result(e),
+                    });
+                }
                 params = params.add_message(reply).add_message(BetaMessageParam::user(results));
             }
             Some(BetaStopReason::PauseTurn) => params = params.add_message(reply),
@@ -276,7 +308,7 @@ pub async fn list_models(setup: &Setup) -> Result<Vec<String>, String> {
 }
 
 /// The same work as `run`, over the OpenAI-style chat API most providers offer.
-async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Option<String>, tx: &Sender<Note>) -> Result<String, String> {
+async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Option<String>, steps: &mut Steps<'_>) -> Result<String, String> {
     if setup.model.trim().is_empty() {
         return Err("Pick a model in Settings, under AI helper.".into());
     }
@@ -284,8 +316,10 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
         vec![serde_json::json!({ "role": "system", "content": SYSTEM }), serde_json::json!({ "role": "user", "content": first_ask(prompt, &addon) })];
     let tools = openai_tools(&setup.access);
     for _ in 0..80 {
+        steps.stopped()?;
         let body = serde_json::json!({ "model": setup.model.trim(), "messages": messages, "tools": tools, "tool_choice": "auto" });
         let v = post(setup, "/chat/completions", &body).await?;
+        steps.stopped()?;
         let choice = &v["choices"][0];
         let msg = choice["message"].clone();
         if msg.is_null() {
@@ -304,17 +338,10 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
             let name = c["function"]["name"].as_str().unwrap_or_default().to_string();
             let args = c["function"]["arguments"].as_str().unwrap_or("{}");
             let content = match serde_json::from_str::<Value>(args) {
-                Ok(input) => {
-                    let out = server.call_with_access(&name, &input, &setup.access);
-                    let line = step_text(&name, &input, out.is_ok());
-                    if !line.is_empty() {
-                        let _ = tx.send(Note::Step(line));
-                    }
-                    match out {
-                        Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
-                        Err(e) => format!("Error: {e}"),
-                    }
-                }
+                Ok(input) => match steps.call(&mut server, &name, &input)? {
+                    Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
+                    Err(e) => format!("Error: {e}"),
+                },
                 Err(_) => "Error: the arguments weren't valid JSON. Send them again as one JSON object.".to_string(),
             };
             messages.push(serde_json::json!({ "role": "tool", "tool_call_id": c["id"], "content": content }));
@@ -362,21 +389,31 @@ fn claude_client(key: &str) -> Result<Client, String> {
 }
 
 /// Starts the helper on its own thread. For Claude, an empty key means: use ANTHROPIC_API_KEY or `ant auth login`.
-pub fn start(setup: Setup, prompt: String, addon: Option<String>, root: PathBuf, minecraft: Option<PathBuf>, author: String) -> Receiver<Note> {
+/// Starts the helper on its own thread. Setting `stop` makes it stop before its next step.
+pub fn start(
+    setup: Setup,
+    prompt: String,
+    addon: Option<String>,
+    root: PathBuf,
+    minecraft: Option<PathBuf>,
+    author: String,
+    stop: Arc<AtomicBool>,
+) -> Receiver<Note> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let result = (|| -> Result<String, String> {
+            let mut steps = Steps { access: &setup.access, tx: &tx, stop: &stop, fails: HashMap::new() };
             let ws = Workspace::open(&root)?;
             let server = Server { ws, minecraft, author };
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| e.to_string())?;
             if setup.provider == "claude" || setup.provider.is_empty() {
                 let client = claude_client(&setup.key)?;
-                rt.block_on(run(client, &setup.model, server, prompt, addon, &setup.access, &tx))
+                rt.block_on(run(client, &setup.model, server, prompt, addon, &mut steps))
             } else {
                 if provider(&setup.provider).needs_key && setup.key.trim().is_empty() {
                     return Err(format!("No {} API key yet. Add one in Settings, under AI helper.", provider(&setup.provider).name));
                 }
-                rt.block_on(run_openai(&setup, server, prompt, addon, &tx))
+                rt.block_on(run_openai(&setup, server, prompt, addon, &mut steps))
             }
         })();
         let _ = tx.send(match result {
@@ -413,9 +450,12 @@ mod tests {
         api.push_message(BetaMessage::mock("Made Fire Sword. /give @s ayub:fire_sword"));
         let (tx, rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let out = rt.block_on(run(api.client(), MODEL, server, "a fire sword".into(), None, &ToolAccess::default(), &tx)).unwrap();
+        let (access, stop) = (ToolAccess::default(), AtomicBool::new(false));
+        let out = rt.block_on(run(api.client(), MODEL, server, "a fire sword".into(), None, &mut steps_for(&access, &tx, &stop))).unwrap();
         assert!(out.contains("Fire Sword"));
-        let steps: Vec<String> = rx.try_iter().filter_map(|n| if let Note::Step(s) = n { Some(s) } else { None }).collect();
+        let notes: Vec<(String, bool)> = rx.try_iter().filter_map(|n| if let Note::Step(s, ok) = n { Some((s, ok)) } else { None }).collect();
+        assert!(!notes[2].1, "a failed step is shown as failed");
+        let steps: Vec<String> = notes.into_iter().map(|n| n.0).collect();
         assert_eq!(steps[0], "Made the add-on Fire Pack");
         assert_eq!(steps[1], "Added the item Fire Sword");
         assert!(steps[2].contains("failed"));
@@ -440,7 +480,8 @@ mod tests {
         api.push_api_error(401, anthropic::types::shared::ErrorType::Authentication, "invalid x-api-key");
         let (tx, _rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &ToolAccess::default(), &tx)).unwrap_err();
+        let (access, stop) = (ToolAccess::default(), AtomicBool::new(false));
+        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &mut steps_for(&access, &tx, &stop))).unwrap_err();
         assert!(err.contains("refused the API key"), "{err}");
     }
 
@@ -492,7 +533,8 @@ mod tests {
         let setup = Setup { provider: "custom".into(), model: "some-model".into(), base_url: url, key: "k".into(), access: ToolAccess::default() };
         let (tx, _rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let out = rt.block_on(run_openai(&setup, server, "an ice sword".into(), None, &tx)).unwrap();
+        let stop = AtomicBool::new(false);
+        let out = rt.block_on(run_openai(&setup, server, "an ice sword".into(), None, &mut steps_for(&setup.access, &tx, &stop))).unwrap();
         assert_eq!(out, "Made Ice Sword.");
         let ws = Workspace::open(dir.path()).unwrap();
         assert!(ws.addons[0].meta.items.iter().any(|i| i.id == "ice_sword"));
@@ -503,6 +545,33 @@ mod tests {
         let msgs = bodies[1]["messages"].as_array().unwrap();
         assert_eq!(msgs.last().unwrap()["role"], "tool");
         assert_eq!(msgs.last().unwrap()["tool_call_id"], "c1");
+    }
+
+    fn steps_for<'a>(access: &'a ToolAccess, tx: &'a Sender<Note>, stop: &'a AtomicBool) -> Steps<'a> {
+        Steps { access, tx, stop, fails: HashMap::new() }
+    }
+
+    #[test]
+    fn stop_and_endless_failures_end_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = MockHttpClient::new();
+        let (tx, _rx) = channel();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let access = ToolAccess::default();
+        // Asked to stop: no request is even sent.
+        let stop = AtomicBool::new(true);
+        let server = Server { ws: Workspace::open(dir.path()).unwrap(), minecraft: None, author: String::new() };
+        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &mut steps_for(&access, &tx, &stop))).unwrap_err();
+        assert_eq!(err, STOPPED);
+        assert!(api.requests().is_empty());
+        // The same failing call three times stops the helper.
+        let stop = AtomicBool::new(false);
+        for i in 0..3 {
+            api.push_message(BetaMessage::mock([call(&format!("t{i}"), "get_part", json!({ "addon": "nope", "part": "item", "id": "x" }))]));
+        }
+        let server = Server { ws: Workspace::open(dir.path()).unwrap(), minecraft: None, author: String::new() };
+        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &mut steps_for(&access, &tx, &stop))).unwrap_err();
+        assert!(err.contains("failed three times"), "{err}");
     }
 
     #[test]

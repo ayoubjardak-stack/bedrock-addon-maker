@@ -260,8 +260,27 @@ enum Dialog {
 /// The AI helper while it works, and what it did.
 struct AiRun {
     rx: std::sync::mpsc::Receiver<crate::ai::Note>,
-    steps: Vec<String>,
+    /// Each step and whether it worked.
+    steps: Vec<(String, bool)>,
     end: Option<Result<String, String>>,
+    /// Set to ask the helper to stop before its next step.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The add-ons there were before it started, and the one it worked in.
+    before: Vec<String>,
+    target: Option<String>,
+    /// How to take its changes back.
+    undo: Option<AiUndo>,
+    /// The app's own check of the add-ons it touched, once it's done.
+    checked: Option<(String, bool)>,
+    /// The Undo button was pressed once and waits for a second press.
+    undo_armed: bool,
+}
+
+enum AiUndo {
+    /// Put the add-on back from the backup made just before the helper started.
+    Restore(String, PathBuf),
+    /// Move the add-ons it made to Recently deleted.
+    Remove(Vec<String>),
 }
 
 enum Action {
@@ -801,8 +820,20 @@ impl AddonMakerApp {
     fn start_ai(&mut self, prompt: String) {
         let Some(ws) = &self.ws else { return };
         let addon = self.current_slug().and_then(|s| ws.get(&s).map(|a| a.slug.clone()));
-        let rx = crate::ai::start(self.config.ai_setup(), prompt, addon, ws.root.clone(), self.config.minecraft.clone(), self.config.author.clone());
-        self.ai = Some(AiRun { rx, steps: vec![], end: None });
+        let before: Vec<String> = ws.addons.iter().map(|a| a.slug.clone()).collect();
+        // A backup first, so everything the helper changes can be taken back in one click.
+        let undo = addon.as_ref().and_then(|s| ws.backup(s, "Before the AI helper").ok().map(|zip| AiUndo::Restore(s.clone(), zip)));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rx = crate::ai::start(
+            self.config.ai_setup(),
+            prompt,
+            addon.clone(),
+            ws.root.clone(),
+            self.config.minecraft.clone(),
+            self.config.author.clone(),
+            stop.clone(),
+        );
+        self.ai = Some(AiRun { rx, steps: vec![], end: None, stop, before, target: addon, undo, checked: None, undo_armed: false });
     }
 
     /// Takes in what the AI helper sent since the last frame.
@@ -813,7 +844,7 @@ impl AddonMakerApp {
         while let Ok(n) = run.rx.try_recv() {
             got = true;
             match n {
-                crate::ai::Note::Step(t) => run.steps.push(t),
+                crate::ai::Note::Step(t, ok) => run.steps.push((t, ok)),
                 crate::ai::Note::Done(t) => {
                     run.end = Some(Ok(t));
                     finished = true;
@@ -838,10 +869,61 @@ impl AddonMakerApp {
                 self.selected = self.ws.as_ref().and_then(|w| w.addons.last().map(|a| a.slug.clone()));
             }
         }
+        if finished {
+            self.after_ai();
+        }
         if finished && !matches!(self.dialog, Dialog::Ai(_)) {
             let ok = matches!(self.ai.as_ref().and_then(|r| r.end.as_ref()), Some(Ok(_)));
             self.toast(ctx, if ok { "The AI helper is done" } else { "The AI helper stopped. Open it to see why." }, !ok);
         }
+    }
+
+    /// Once the helper is done: the app checks what it touched itself, rather than taking the
+    /// helper's word for it, and works out how to undo it.
+    fn after_ai(&mut self) {
+        let (Some(ws), Some(run)) = (self.ws.as_mut(), self.ai.as_mut()) else { return };
+        let _ = ws.reload();
+        let made: Vec<String> = ws.addons.iter().map(|a| a.slug.clone()).filter(|s| !run.before.contains(s)).collect();
+        if run.undo.is_none() && !made.is_empty() {
+            run.undo = Some(AiUndo::Remove(made.clone()));
+        }
+        let touched: Vec<String> = run.target.iter().cloned().chain(made).collect();
+        if touched.is_empty() {
+            return;
+        }
+        let errors: usize = touched.iter().filter_map(|s| ws.get(s)).map(|a| check(a).iter().filter(|i| i.error).count()).sum();
+        run.checked = Some(if errors == 0 {
+            ("I checked the add-on afterwards: no problems found. It hasn't been tried in Minecraft yet.".to_string(), true)
+        } else {
+            (
+                format!(
+                    "I checked the add-on afterwards: {errors} problem{} to fix. Open Check in the add-on to see {}.",
+                    if errors == 1 { "" } else { "s" },
+                    if errors == 1 { "it" } else { "them" }
+                ),
+                false,
+            )
+        });
+    }
+
+    /// Takes back what the helper did.
+    fn undo_ai(&mut self, ctx: &egui::Context) {
+        let Some(undo) = self.ai.as_mut().and_then(|r| r.undo.take()) else { return };
+        let Some(ws) = self.ws.as_mut() else { return };
+        let r = match undo {
+            AiUndo::Restore(slug, zip) => ws.restore_backup(&slug, &zip).map_err(|e| e.to_string()),
+            AiUndo::Remove(slugs) => slugs.iter().try_for_each(|s| ws.delete_addon(s)).map_err(|e| e.to_string()),
+        };
+        let _ = ws.reload();
+        if r.is_ok() {
+            if let Some(run) = self.ai.as_mut() {
+                run.checked = Some((
+                    "Undone. The add-on is back as it was before the AI helper. Manage > Backups (or Recently deleted) can bring the changes back.".into(),
+                    true,
+                ));
+            }
+        }
+        self.report(ctx, r, "Undone");
     }
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
@@ -3501,6 +3583,8 @@ impl AddonMakerApp {
                 let mut start = false;
                 let mut reset = false;
                 let mut close = false;
+                let mut undo = false;
+                let mut arm = false;
                 let run = self.ai.as_ref();
                 let busy = run.is_some_and(|r| r.end.is_none());
                 modal_w(ctx, "ai", "Make with AI", 560.0, |ui| {
@@ -3555,11 +3639,15 @@ impl AddonMakerApp {
                                 ui.label(RichText::new("Reading the templates...").color(MUTED));
                             }
                             ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-                                for st in &r.steps {
+                                for (st, ok) in &r.steps {
                                     ui.horizontal(|ui| {
                                         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                        paint_icon(ui.painter(), Icon::Check, rect, accent());
-                                        ui.label(RichText::new(st).color(TEXT));
+                                        if *ok {
+                                            paint_icon(ui.painter(), Icon::Check, rect, accent());
+                                        } else {
+                                            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "!", egui::FontId::proportional(14.0), DANGER);
+                                        }
+                                        ui.label(RichText::new(st).color(if *ok { TEXT } else { DANGER }));
                                     });
                                 }
                             });
@@ -3578,11 +3666,26 @@ impl AddonMakerApp {
                                     ui.add(egui::Label::new(RichText::new(e.as_str()).color(DANGER)).wrap());
                                 }
                             }
+                            if let Some((text, ok)) = &r.checked {
+                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(if *ok { MUTED } else { DANGER })).wrap());
+                            }
                             ui.add_space(8.0);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if busy {
                                     if button(ui, Look::Filled, None, "Hide", 90.0, 36.0).clicked() {
                                         close = true;
+                                    }
+                                    let stopping = r.stop.load(std::sync::atomic::Ordering::Relaxed);
+                                    if ui
+                                        .add_enabled_ui(!stopping, |ui| {
+                                            button(ui, Look::Ghost, None, if stopping { "Stopping..." } else { "Stop" }, 110.0, 36.0)
+                                        })
+                                        .inner
+                                        .on_hover_text("Stops before its next step. What it made so far stays.")
+                                        .clicked()
+                                    {
+                                        r.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                                     }
                                 } else {
                                     if button(ui, Look::Filled, None, "Done", 90.0, 36.0).clicked() {
@@ -3591,6 +3694,22 @@ impl AddonMakerApp {
                                     }
                                     if button(ui, Look::Ghost, Some(Icon::Sparkle), "Make something else", 0.0, 36.0).clicked() {
                                         reset = true;
+                                    }
+                                    if r.undo.is_some() {
+                                        let label = if r.undo_armed { "Click again to undo" } else { "Undo these changes" };
+                                        let hint = match &r.undo {
+                                            Some(AiUndo::Restore(..)) => {
+                                                "Puts the add-on back as it was before the AI helper started. A backup of the current state is kept."
+                                            }
+                                            _ => "Moves the add-on the AI helper made to Recently deleted.",
+                                        };
+                                        if button(ui, Look::Ghost, Some(Icon::Undo), label, 0.0, 36.0).on_hover_text(hint).clicked() {
+                                            if r.undo_armed {
+                                                undo = true;
+                                            } else {
+                                                arm = true;
+                                            }
+                                        }
                                     }
                                 }
                             });
@@ -3606,6 +3725,14 @@ impl AddonMakerApp {
                     self.tab = Tab::Settings;
                     self.view = View::Home;
                     close = true;
+                }
+                if arm {
+                    if let Some(r) = self.ai.as_mut() {
+                        r.undo_armed = true;
+                    }
+                }
+                if undo {
+                    self.undo_ai(ctx);
                 }
                 if reset {
                     self.ai = None;

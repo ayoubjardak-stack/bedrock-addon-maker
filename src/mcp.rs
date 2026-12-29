@@ -7,7 +7,7 @@ use crate::project::{Addon, NewAddon, Part, PartDef, Workspace};
 use crate::{picker, templates};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const PROTOCOL: &str = "2025-06-18";
 
@@ -150,6 +150,112 @@ fn github_get(url: String) -> Result<Value, String> {
     .map_err(|_| "The GitHub request thread stopped unexpectedly.".to_string())?
 }
 
+/// A picture as a palette and rows of characters, small enough for the AI to read and edit.
+fn texture_text(px: &crate::art::Pixels) -> Result<Value, String> {
+    if px.w > 64 || px.h > 64 {
+        return Err(format!("This texture is {}x{}; read_texture handles up to 64x64.", px.w, px.h));
+    }
+    const KEYS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut palette: Vec<[u8; 4]> = vec![];
+    let mut rows = vec![];
+    for y in 0..px.h {
+        let mut row = String::with_capacity(px.w);
+        for x in 0..px.w {
+            let c = px.get(x, y);
+            if c[3] == 0 {
+                row.push('.');
+                continue;
+            }
+            let i = match palette.iter().position(|p| *p == c) {
+                Some(i) => i,
+                None => {
+                    palette.push(c);
+                    palette.len() - 1
+                }
+            };
+            if i >= KEYS.len() {
+                return Err("This texture has more than 62 colours, too many to show as text.".into());
+            }
+            row.push(KEYS[i] as char);
+        }
+        rows.push(row);
+    }
+    let palette: Vec<String> = palette.iter().map(|c| format!("#{:02x}{:02x}{:02x}{:02x}", c[0], c[1], c[2], c[3])).collect();
+    Ok(json!({ "width": px.w, "height": px.h, "palette": palette, "rows": rows }))
+}
+
+/// How an add-on's packs are put together, for inspect_addon.
+fn inspect(addon: &crate::project::Addon) -> Value {
+    let read = |p: PathBuf| crate::project::read_json(&p);
+    let bp = read(addon.bp_dir().join("manifest.json"));
+    let rp = read(addon.rp_dir().join("manifest.json"));
+    let uuid = |m: &Option<Value>| m.as_ref().and_then(|m| m["header"]["uuid"].as_str().map(str::to_string));
+    let rp_uuid = uuid(&rp);
+    let summary = |m: &Option<Value>| match m {
+        None => json!({ "manifest": "missing or not valid JSON" }),
+        Some(m) => json!({
+            "name": m["header"]["name"],
+            "uuid": m["header"]["uuid"],
+            "version": m["header"]["version"],
+            "min_engine_version": m["header"]["min_engine_version"],
+            "modules": m["modules"].as_array().map(|v| v.iter().map(|x| json!({ "type": x["type"], "uuid": x["uuid"], "entry": x["entry"] })).collect::<Vec<_>>()),
+            "dependencies": m["dependencies"],
+        }),
+    };
+    let points_at_rp = bp
+        .as_ref()
+        .and_then(|m| m["dependencies"].as_array())
+        .is_some_and(|deps| deps.iter().any(|d| d["uuid"].as_str().is_some() && d["uuid"].as_str() == rp_uuid.as_deref()));
+    let scripts: Vec<Value> = bp
+        .as_ref()
+        .and_then(|m| m["dependencies"].as_array())
+        .map(|deps| deps.iter().filter(|d| d["module_name"].is_string()).map(|d| json!({ "module": d["module_name"], "version": d["version"] })).collect())
+        .unwrap_or_default();
+    let count = |dir: PathBuf| {
+        let mut out = serde_json::Map::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                if e.path().is_dir() {
+                    let n = walkdir_count(&e.path());
+                    out.insert(e.file_name().to_string_lossy().into_owned(), json!(n));
+                }
+            }
+        }
+        Value::Object(out)
+    };
+    let issues = crate::check::check(addon);
+    json!({
+        "behavior_pack": summary(&bp),
+        "resource_pack": summary(&rp),
+        "behavior_pack_uses_resource_pack": points_at_rp,
+        "script_modules": scripts,
+        "behavior_pack_folders": count(addon.bp_dir()),
+        "resource_pack_folders": count(addon.rp_dir()),
+        "parts": { "items": addon.meta.items.len(), "blocks": addon.meta.blocks.len(), "entities": addon.meta.entities.len(), "recipes": addon.meta.recipes.len() },
+        "problems": issues.iter().map(|i| json!({ "error": i.error, "text": i.text })).collect::<Vec<_>>(),
+    })
+}
+
+fn walkdir_count(dir: &Path) -> usize {
+    let mut n = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if stack.len() < 10_000 {
+                        stack.push(p);
+                    }
+                } else {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}
+
 fn repo_args(a: &Value) -> Result<(String, String), String> {
     Ok((github_name(need(a, "owner")?, "owner")?, github_name(need(a, "repo")?, "repository name")?))
 }
@@ -208,6 +314,8 @@ pub fn tools() -> Value {
         { "name": "github_list_repo_tree", "description": "Lists the files in a public GitHub repository, optionally at a branch or tag. Use this to find relevant examples before reading files.", "inputSchema": s(json!({ "owner": { "type": "string" }, "repo": { "type": "string" }, "ref": { "type": "string", "description": "Optional branch, tag or commit; the default branch is used when omitted." } }), &["owner", "repo"]) },
         { "name": "github_read_repo_file", "description": "Reads a text file from a public GitHub repository. Use this for source examples and documentation. The tool is read-only and limits each file to 200 KB.", "inputSchema": s(json!({ "owner": { "type": "string" }, "repo": { "type": "string" }, "path": { "type": "string" }, "ref": { "type": "string" } }), &["owner", "repo", "path"]) },
         { "name": "check_addon", "description": "Finds problems: broken JSON, missing textures, ids that don't exist.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
+        { "name": "inspect_addon", "description": "Shows how the add-on's two packs fit together: names, UUIDs, versions, minimum game version, dependencies (and whether the behavior pack really points at the resource pack), Script API modules, how many files each folder holds, and the checker's findings. Use it to understand a project and to diagnose dependency or manifest problems.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
+        { "name": "read_texture", "description": "Reads a texture of an item, block or entity as pixels, so you can change it and save it back with set_texture (png_base64). Returns width, height, a palette of #rrggbbaa colours and one string per row where each character is a palette index (0-9 then a-z then A-Z, '.' for fully clear). Textures up to 64x64.", "inputSchema": s(json!({ "addon": addon, "part": { "type": "string" }, "id": { "type": "string" }, "label": { "type": "string" } }), &["addon", "part", "id"]) },
         { "name": "export_addon", "description": "Exports the add-on as a .mcaddon file and returns its path.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
         { "name": "install_addon", "description": "Copies the add-on into Minecraft's development packs for testing, on this computer.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
     ])
@@ -720,6 +828,30 @@ impl Server {
                 let content = String::from_utf8(bytes).map_err(|_| "That GitHub file is not UTF-8 text.".to_string())?;
                 Ok(json!({ "repository": format!("{owner}/{repo}"), "path": raw_path, "ref": file["html_url"], "content": content }))
             }
+            "inspect_addon" => {
+                let addon = self.addon(&self.slug(a)?)?;
+                Ok(inspect(&addon))
+            }
+            "read_texture" => {
+                let addon = self.addon(&self.slug(a)?)?;
+                let part = part_of(need(a, "part")?)?;
+                let id = need(a, "id")?;
+                let def = addon.meta.get_part(part, id).ok_or_else(|| format!("No {} \"{id}\".", part.name().to_lowercase()))?;
+                let paths = addon.textures_of(&def);
+                let (label, path) = match arg(a, "label") {
+                    Some(l) => paths
+                        .iter()
+                        .find(|(x, _)| x.eq_ignore_ascii_case(l))
+                        .cloned()
+                        .ok_or_else(|| format!("No texture \"{l}\". It has: {:?}", paths.iter().map(|p| &p.0).collect::<Vec<_>>()))?,
+                    None => paths.first().cloned().ok_or("This part has no texture.")?,
+                };
+                let bytes = std::fs::read(&path).map_err(|_| "That texture file doesn't exist yet.".to_string())?;
+                let px = crate::art::Pixels::from_png(&bytes).ok_or("That texture isn't a png the app can read.")?;
+                let mut out = texture_text(&px)?;
+                out["texture"] = json!(label);
+                Ok(out)
+            }
             "check_addon" => {
                 let addon = self.addon(&self.slug(a)?)?;
                 let list = crate::check::check(&addon);
@@ -922,5 +1054,36 @@ mod tests {
         assert!(s.call_with_access("export_addon", &json!({}), &access).is_err());
         assert!(s.call_with_access("install_addon", &json!({}), &access).is_err());
         assert!(s.call_with_access("github_search_repositories", &json!({ "query": "minecraft bedrock" }), &access).is_err());
+    }
+
+    #[test]
+    fn inspect_and_read_texture_help_the_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Server { ws: Workspace::open(dir.path()).unwrap(), minecraft: None, author: "Ayub".into() };
+        call(&mut s, "create_addon", json!({ "name": "Look Mod" }));
+        call(&mut s, "add_item", json!({ "addon": "Look Mod", "name": "Ruby", "template": "gem" }));
+        let r = call(&mut s, "inspect_addon", json!({ "addon": "Look Mod" }));
+        let v: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(v["behavior_pack_uses_resource_pack"], true, "{v}");
+        assert_eq!(v["parts"]["items"], 1);
+        assert!(v["behavior_pack"]["uuid"].is_string() && v["resource_pack"]["uuid"].is_string());
+        let r = call(&mut s, "read_texture", json!({ "addon": "Look Mod", "part": "item", "id": "ruby" }));
+        let t: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(t["width"], 16);
+        assert_eq!(t["rows"].as_array().unwrap().len(), 16);
+        assert!(!t["palette"].as_array().unwrap().is_empty());
+    }
+
+    /// The helper's GitHub tools only ever read public data: GET requests with no token.
+    #[test]
+    fn github_access_stays_read_only() {
+        let src = include_str!("mcp.rs");
+        let start = src.find("fn github_get(").unwrap();
+        let end = start + src[start..].find("\nfn repo_args").unwrap();
+        let body = &src[start..end];
+        assert!(body.contains(".get(url)"));
+        for word in [".post(", ".put(", ".patch(", ".delete(", "Authorization", "bearer_auth", "basic_auth", "github_token"] {
+            assert!(!body.contains(word), "GitHub helper must not use {word}");
+        }
     }
 }
