@@ -20,8 +20,10 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Install NSIS
-        run: choco install nsis --yes --no-progress
+      - name: Set up NSIS
+        uses: nsis-dev/setup-nsis@v1
+        with:
+          version: "3.10"
 
       - name: Build Fire Maker
         run: cargo build --release
