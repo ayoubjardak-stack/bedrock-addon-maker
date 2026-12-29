@@ -11,6 +11,7 @@ mod gameart;
 mod import;
 mod install;
 mod mcp;
+mod model_templates;
 mod painter;
 mod picker;
 mod project;
@@ -28,10 +29,11 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let _webview_runtime = egui_webview::Runtime::new();
     update::clean_up();
     // Ayub's flame picture, scaled up with sharp pixels.
     let icon = art::Pixels::from_png(include_bytes!("../assets/icon.png")).map(|p| p.scaled(4)).unwrap_or_else(|| art::iso_block(64));
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Fire Maker")
             // Opens filling the screen, so nothing is cut off on smaller screens.
@@ -40,8 +42,14 @@ fn main() -> eframe::Result {
             .with_maximized(true)
             .with_drag_and_drop(true)
             .with_icon(egui::IconData { rgba: icon.flat(), width: icon.w as u32, height: icon.h as u32 }),
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    #[cfg(target_os = "windows")]
+    {
+        options.viewport = options.viewport.with_transparent(true);
+        egui_webview::platform::win32::apply_wgpu_configuration(&mut options.wgpu_options);
+    }
     eframe::run_native(
         "Fire Maker",
         options,
