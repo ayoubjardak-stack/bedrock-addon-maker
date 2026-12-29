@@ -832,6 +832,7 @@ fn remove_part_files(addon: &Addon, part: Part, id: &str) {
         }
         Part::Entity => {
             files.push(addon.rp_dir().join(format!("entity/{id}.entity.json")));
+            files.push(addon.rp_dir().join(format!("animations/{ns}_{id}.animation.json")));
             if addon.meta.entities.iter().any(|e| e.id == id && e.model != "custom") {
                 files.push(addon.rp_dir().join(format!("models/entity/{ns}_{id}.geo.json")));
             }
@@ -1192,6 +1193,13 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
         let key = format!("{ns}_{}", e.id);
         write_json(&bp.join(part_bp_file(Part::Entity, &e.id)), &content::entity_behavior_json(ns, e)?)?;
         write_json(&rp.join(format!("entity/{}.entity.json", e.id)), &content::entity_client_json(ns, e))?;
+        let anim = rp.join(format!("animations/{key}.animation.json"));
+        match (e.model == "custom").then(|| crate::model_templates::animation_json(&e.motion, ns, &e.id)).flatten() {
+            Some(v) => write_json(&anim, &v)?,
+            None => {
+                let _ = fs::remove_file(&anim);
+            }
+        }
         if e.model != "custom" {
             write_json(&rp.join(format!("models/entity/{key}.geo.json")), &content::entity_geometry_json(ns, e))?;
         }

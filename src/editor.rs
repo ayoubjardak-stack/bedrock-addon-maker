@@ -415,7 +415,7 @@ impl PartEditor {
                         });
                         let skin = self.painters.first().map(|(_, p)| &p.px);
                         let mut view = crate::geo::View { yaw: self.preview_yaw, pitch: self.preview_pitch, zoom: self.preview_zoom };
-                        draw_model_preview(ui, addon, &entity.geometry, skin, &mut view);
+                        draw_model_preview(ui, addon, &entity.geometry, &entity.motion, skin, &mut view);
                         (self.preview_yaw, self.preview_pitch, self.preview_zoom) = (view.yaw, view.pitch, view.zoom);
                     }
                 } else {
@@ -1377,6 +1377,8 @@ struct PreviewCache {
     path: std::path::PathBuf,
     modified: Option<std::time::SystemTime>,
     model: std::sync::Arc<Result<crate::geo::Model, String>>,
+    /// The file itself, to move its bones when the movement plays.
+    raw: std::sync::Arc<Option<Value>>,
     drawn_for: u64,
     picture: Option<egui::TextureHandle>,
 }
@@ -1392,7 +1394,7 @@ fn pixels_hash(px: Option<&art::Pixels>) -> u64 {
 }
 
 /// Draws the model in 3D with its texture: drag to turn, scroll to zoom, double-click to reset.
-fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::Pixels>, view: &mut crate::geo::View) {
+fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, motion: &str, skin: Option<&art::Pixels>, view: &mut crate::geo::View) {
     let Some(path) = find_geometry_path(addon, id) else {
         ui.label(RichText::new("The model geometry file could not be found.").color(DANGER));
         return;
@@ -1401,14 +1403,30 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::P
     let cache_id = egui::Id::unique(("model_preview", addon.slug.as_str(), id));
     let mut cache: PreviewCache =
         ui.ctx().data(|d| d.get_temp::<PreviewCache>(cache_id)).filter(|c| c.path == path && c.modified == modified).unwrap_or_else(|| {
-            let model = std::fs::read_to_string(&path)
+            let raw = std::fs::read_to_string(&path)
                 .map_err(|e| format!("The model file could not be read: {e}"))
-                .and_then(|t| crate::project::parse_json_lenient(&t).map_err(|e| format!("The model file isn't valid JSON: {e}")))
-                .and_then(|v| crate::geo::parse(&v));
-            PreviewCache { path: path.clone(), modified, model: std::sync::Arc::new(model), drawn_for: 0, picture: None }
+                .and_then(|t| crate::project::parse_json_lenient(&t).map_err(|e| format!("The model file isn't valid JSON: {e}")));
+            let model = raw.clone().and_then(|v| crate::geo::parse(&v));
+            PreviewCache { path: path.clone(), modified, model: std::sync::Arc::new(model), raw: std::sync::Arc::new(raw.ok()), drawn_for: 0, picture: None }
         });
+    // A model made from a 3D template can play its built-in movement.
+    let play_id = cache_id.with("play");
+    let mut playing = ui.ctx().data(|d| d.get_temp::<bool>(play_id)).unwrap_or(false);
+    let can_play = crate::model_templates::has_motion(motion);
+    if can_play {
+        ui.checkbox(&mut playing, "Play its movement (wheels, rotors, walking...), as in the game");
+        ui.ctx().data_mut(|d| d.insert_temp(play_id, playing));
+    }
+    let playing = playing && can_play;
+    let time = ui.input(|i| i.time) as f32;
+    let posed = if playing {
+        let pose = crate::model_templates::motion_pose(motion, time);
+        cache.raw.as_ref().as_ref().and_then(|v| crate::geo::parse_posed(v, &|b| pose.get(b).copied()).ok())
+    } else {
+        None
+    };
     let model = cache.model.clone();
-    let model = match model.as_ref() {
+    let model = match posed.as_ref().map(Ok).unwrap_or_else(|| model.as_ref().as_ref()) {
         Ok(m) if !m.faces.is_empty() => m,
         Ok(_) => {
             ui.label(RichText::new("This geometry has no cubes to preview.").color(MUTED));
@@ -1440,11 +1458,17 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::P
     // Draw again only when something changed.
     let ppp = ui.ctx().pixels_per_point();
     let (w, h) = (((rect.width() * ppp) as usize).clamp(64, 1400), ((rect.height() * ppp) as usize).clamp(64, 1000));
-    let moving = response.dragged();
+    let moving = response.dragged() || playing;
+    if playing {
+        ui.ctx().request_repaint();
+    }
     let key = {
         use std::hash::{Hash, Hasher};
         let mut k = std::collections::hash_map::DefaultHasher::new();
         (view.yaw.to_bits(), view.pitch.to_bits(), view.zoom.to_bits(), w, h, moving).hash(&mut k);
+        if playing {
+            time.to_bits().hash(&mut k);
+        }
         pixels_hash(skin).hash(&mut k);
         k.finish()
     };

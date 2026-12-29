@@ -510,11 +510,201 @@ pub fn install_preset(addon: &Addon, entity: &mut EntityDef, key: &str) -> Resul
     entity.model = "custom".into();
     entity.geometry = geometry_id;
     entity.animate = false;
+    entity.motion = if has_motion(key) { key.to_string() } else { String::new() };
     // A hit box that fits the model, so it can be hit and doesn't sink into walls.
     let (w, h) = footprint(key);
     entity.width = w;
     entity.height = h;
     Ok(())
+}
+
+/// Does this template come with its own movement?
+pub fn has_motion(key: &str) -> bool {
+    motion_bones(key).is_some()
+}
+
+/// Templates with a bone called head, which turns to look at things.
+pub fn turns_head(key: &str) -> bool {
+    matches!(key, "robot" | "dragon" | "dinosaur")
+}
+
+/// How each moving bone of a template turns, as Bedrock Molang (degrees).
+/// Wheels follow the distance driven; rotors and propellers always spin; legs swing as the
+/// mob walks, the way the game's own walking animation does.
+fn motion_bones(key: &str) -> Option<Vec<(&'static str, &'static str, [String; 3])>> {
+    let wheel = || ["q.modified_distance_moved * 40".to_string(), "0".into(), "0".into()];
+    let swing =
+        |sign: &str, amount: u32| [format!("math.cos(q.modified_distance_moved * 38.17) * {amount} * q.modified_move_speed * {sign}1"), "0".into(), "0".into()];
+    let r = |x: &str, y: &str, z: &str| [x.to_string(), y.to_string(), z.to_string()];
+    Some(match key {
+        "car" => ["wheel_front_left", "wheel_front_right", "wheel_back_left", "wheel_back_right"].into_iter().map(|b| (b, "rotation", wheel())).collect(),
+        "train" => ["wheel_left_1", "wheel_left_2", "wheel_left_3", "wheel_right_1", "wheel_right_2", "wheel_right_3"]
+            .into_iter()
+            .map(|b| (b, "rotation", wheel()))
+            .collect(),
+        "plane" => vec![("propeller", "rotation", r("0", "0", "q.anim_time * 1440"))],
+        "helicopter" => vec![("rotor", "rotation", r("0", "q.anim_time * 1080", "0")), ("tail_rotor", "rotation", r("q.anim_time * 1440", "0", "0"))],
+        "boat" => vec![("hull", "rotation", r("math.sin(q.anim_time * 50) * 2", "0", "math.sin(q.anim_time * 70) * 3"))],
+        "rocket" => vec![(
+            "flame",
+            "scale",
+            r("1 + math.sin(q.anim_time * 900) * 0.15", "1 + math.sin(q.anim_time * 700) * 0.25", "1 + math.sin(q.anim_time * 900) * 0.15"),
+        )],
+        "robot" => vec![
+            ("left_leg", "rotation", swing("+", 35)),
+            ("right_leg", "rotation", swing("-", 35)),
+            ("left_arm", "rotation", swing("-", 30)),
+            ("right_arm", "rotation", swing("+", 30)),
+        ],
+        "dragon" => vec![
+            ("left_front_leg", "rotation", swing("+", 30)),
+            ("right_front_leg", "rotation", swing("-", 30)),
+            ("left_back_leg", "rotation", swing("-", 30)),
+            ("right_back_leg", "rotation", swing("+", 30)),
+            ("left_wing", "rotation", r("0", "0", "math.sin(q.anim_time * 180) * 20")),
+            ("right_wing", "rotation", r("0", "0", "math.sin(q.anim_time * 180) * -20")),
+            ("tail", "rotation", r("0", "math.sin(q.anim_time * 90) * 8", "0")),
+            ("tail_end", "rotation", r("0", "math.sin(q.anim_time * 90 - 40) * 10", "0")),
+        ],
+        "dinosaur" => vec![
+            ("left_leg", "rotation", swing("+", 30)),
+            ("right_leg", "rotation", swing("-", 30)),
+            ("tail", "rotation", r("0", "math.sin(q.anim_time * 80) * 7", "0")),
+            ("tail_end", "rotation", r("0", "math.sin(q.anim_time * 80 - 40) * 10", "0")),
+            ("jaw", "rotation", r("math.max(0, math.sin(q.anim_time * 60)) * 10", "0", "0")),
+        ],
+        _ => return None,
+    })
+}
+
+/// Works out the small Molang expressions used above, for playing the movement in the
+/// app's 3D Preview. Knows numbers, + - * /, brackets, math.sin, math.cos, math.max (degrees,
+/// as in the game) and the queries anim_time, modified_distance_moved and modified_move_speed.
+pub fn molang(expr: &str, time: f32) -> f32 {
+    struct P<'a> {
+        s: &'a [u8],
+        i: usize,
+        t: f32,
+    }
+    impl P<'_> {
+        fn ws(&mut self) {
+            while self.i < self.s.len() && self.s[self.i] == b' ' {
+                self.i += 1;
+            }
+        }
+        fn eat(&mut self, c: u8) -> bool {
+            self.ws();
+            if self.s.get(self.i) == Some(&c) {
+                self.i += 1;
+                true
+            } else {
+                false
+            }
+        }
+        fn sum(&mut self) -> f32 {
+            let mut v = self.product();
+            loop {
+                if self.eat(b'+') {
+                    v += self.product();
+                } else if self.eat(b'-') {
+                    v -= self.product();
+                } else {
+                    return v;
+                }
+            }
+        }
+        fn product(&mut self) -> f32 {
+            let mut v = self.atom();
+            loop {
+                if self.eat(b'*') {
+                    v *= self.atom();
+                } else if self.eat(b'/') {
+                    let d = self.atom();
+                    v = if d == 0.0 { 0.0 } else { v / d };
+                } else {
+                    return v;
+                }
+            }
+        }
+        fn atom(&mut self) -> f32 {
+            self.ws();
+            if self.eat(b'-') {
+                return -self.atom();
+            }
+            if self.eat(b'+') {
+                return self.atom();
+            }
+            if self.eat(b'(') {
+                let v = self.sum();
+                self.eat(b')');
+                return v;
+            }
+            let start = self.i;
+            while self.i < self.s.len() && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'.' || self.s[self.i] == b'_') {
+                self.i += 1;
+            }
+            let word = std::str::from_utf8(&self.s[start..self.i]).unwrap_or("");
+            if let Ok(n) = word.parse::<f32>() {
+                return n;
+            }
+            let word = word.replace("query.", "q.");
+            let mut args = vec![];
+            if self.eat(b'(') {
+                loop {
+                    args.push(self.sum());
+                    if !self.eat(b',') {
+                        break;
+                    }
+                }
+                self.eat(b')');
+            }
+            let a = |n: usize| args.get(n).copied().unwrap_or(0.0);
+            match word.as_str() {
+                "math.sin" => a(0).to_radians().sin(),
+                "math.cos" => a(0).to_radians().cos(),
+                "math.max" => a(0).max(a(1)),
+                "math.min" => a(0).min(a(1)),
+                "q.anim_time" | "q.life_time" => self.t,
+                // In the preview the model walks or drives at a steady pace.
+                "q.modified_distance_moved" => self.t * 4.0,
+                "q.modified_move_speed" => 1.0,
+                _ => 0.0,
+            }
+        }
+    }
+    let mut p = P { s: expr.as_bytes(), i: 0, t: time };
+    p.sum()
+}
+
+/// How the template's bones are moved `time` seconds into its movement.
+pub fn motion_pose(key: &str, time: f32) -> std::collections::HashMap<String, crate::geo::Pose> {
+    let mut out: std::collections::HashMap<String, crate::geo::Pose> = std::collections::HashMap::new();
+    for (bone, channel, v) in motion_bones(key).unwrap_or_default() {
+        let n = [molang(&v[0], time), molang(&v[1], time), molang(&v[2], time)];
+        let p = out.entry(bone.to_string()).or_default();
+        if channel == "scale" {
+            p.scale = n;
+        } else {
+            p.rot = n;
+        }
+    }
+    out
+}
+
+/// The template's movement as a Bedrock animation file, or None when it has none.
+pub fn animation_json(key: &str, ns: &str, entity_id: &str) -> Option<Value> {
+    let bones = motion_bones(key)?;
+    let mut map = serde_json::Map::new();
+    for (bone, channel, values) in bones {
+        let entry = map.entry(bone.to_string()).or_insert_with(|| json!({}));
+        entry[channel] = json!(values);
+    }
+    Some(json!({
+        "format_version": "1.8.0",
+        "animations": {
+            format!("animation.{ns}_{entity_id}.move"): { "loop": true, "bones": map }
+        }
+    }))
 }
 
 /// The model's width (the larger of its two sides) and height, in blocks, rounded to a tenth.
@@ -585,6 +775,63 @@ mod tests {
         assert_eq!(templates[0].geometry_path, saved);
         assert!(saved.with_extension("png").is_file(), "its texture is kept beside it");
         assert!(user_preview(&saved).is_some(), "its tile shows the model");
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn molang_matches_the_game() {
+        assert!((molang("math.sin(90) * 20", 0.0) - 20.0).abs() < 1e-4);
+        assert!((molang("q.anim_time * 1440", 0.5) - 720.0).abs() < 1e-3);
+        assert!((molang("1 + math.max(0, -3) * 2 - (4 / 2)", 0.0) + 1.0).abs() < 1e-4);
+        assert!((molang("math.cos(q.modified_distance_moved * 38.17) * 35 * q.modified_move_speed * -1", 0.0) + 35.0).abs() < 1e-3);
+        let pose = motion_pose("helicopter", 0.1);
+        assert!((pose["rotor"].rot[1] - 108.0).abs() < 1e-3);
+        // A moved model really changes.
+        let g = geometry_json("t", "m", "helicopter").unwrap();
+        let still = crate::geo::parse(&g).unwrap();
+        let moved = crate::geo::parse_posed(&g, &|b| pose.get(b).copied()).unwrap();
+        assert_ne!(still.faces[still.faces.len() - 1].pts, moved.faces[moved.faces.len() - 1].pts.clone(), "something moved");
+    }
+
+    #[test]
+    fn every_moving_bone_is_in_its_model() {
+        for p in &PRESETS {
+            let Some(anim) = animation_json(p.key, "t", "m") else { continue };
+            let names: Vec<&str> = model_designs::design(p.key).bones.iter().map(|b| b.name).collect();
+            for bone in anim["animations"]["animation.t_m.move"]["bones"].as_object().unwrap().keys() {
+                assert!(names.contains(&bone.as_str()), "{}: no bone {bone}", p.key);
+            }
+            if turns_head(p.key) {
+                assert!(names.contains(&"head"), "{} turns its head", p.key);
+            }
+        }
+        assert!(animation_json("house", "t", "m").is_none());
+    }
+
+    #[test]
+    fn a_template_mob_gets_its_animation_file() {
+        let (_t, mut w) = crate::project::tests::ws();
+        let slug = w.create_addon(&crate::project::tests::new("Cars")).unwrap();
+        let addon = w.get(&slug).unwrap().clone();
+        let mut e = crate::picker::entity("animal");
+        e.display_name = "Car".into();
+        e.id = "car".into();
+        install_preset(&addon, &mut e, "car").unwrap();
+        assert_eq!(e.motion, "car");
+        w.save_part(&slug, None, crate::project::PartDef::Entity(e)).unwrap();
+        let a = w.get(&slug).unwrap();
+        let ns = &a.meta.namespace;
+        let anim = a.rp_dir().join(format!("animations/{ns}_car.animation.json"));
+        assert!(anim.is_file());
+        let client = crate::project::read_json(&a.rp_dir().join("entity/car.entity.json")).unwrap();
+        assert_eq!(client["minecraft:client_entity"]["description"]["scripts"]["animate"][0], "move");
+        assert!(crate::check::check(a).iter().all(|i| !i.error), "{:?}", crate::check::check(a));
+        w.remove_part(&slug, crate::project::Part::Entity, "car").unwrap();
+        assert!(!anim.exists(), "its animation goes with it");
     }
 }
 

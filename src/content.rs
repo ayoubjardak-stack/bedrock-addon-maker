@@ -653,6 +653,9 @@ pub struct EntityDef {
     pub geometry: String,
     /// Use the game's walk animation (needs bones leg0..leg3) and head turning (bone head).
     pub animate: bool,
+    /// Built-in movement for a model made from a 3D template ("car", "robot"...): wheels and
+    /// rotors spin, legs walk, wings flap. "" for none.
+    pub motion: String,
     pub extra: String,
 }
 
@@ -678,6 +681,7 @@ impl Default for EntityDef {
             model: "quadruped".into(),
             geometry: String::new(),
             animate: true,
+            motion: String::new(),
             extra: String::new(),
         }
     }
@@ -759,6 +763,15 @@ pub fn entity_client_json(ns: &str, e: &EntityDef) -> Value {
             "look_at_target": "animation.common.look_at_target"
         });
         desc["scripts"] = json!({ "animate": ["walk", "look_at_target"] });
+    } else if e.model == "custom" && crate::model_templates::has_motion(&e.motion) {
+        let mut anims = json!({ "move": format!("animation.{ns}_{}.move", e.id) });
+        let mut run = vec![json!("move")];
+        if crate::model_templates::turns_head(&e.motion) {
+            anims["look_at_target"] = json!("animation.common.look_at_target");
+            run.push(json!("look_at_target"));
+        }
+        desc["animations"] = anims;
+        desc["scripts"] = json!({ "animate": run });
     }
     json!({ "format_version": "1.10.0", "minecraft:client_entity": { "description": desc } })
 }

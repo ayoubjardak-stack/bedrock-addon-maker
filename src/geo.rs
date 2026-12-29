@@ -103,8 +103,26 @@ fn v2(v: &Value) -> Option<[f32; 2]> {
     Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32])
 }
 
+/// A change to one bone for an animation frame: an added turn (degrees) and a size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub rot: V3,
+    pub scale: V3,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self { rot: [0.0; 3], scale: [1.0; 3] }
+    }
+}
+
 /// The first geometry in a Bedrock model file (format 1.12 and later, or the old 1.8 style).
 pub fn parse(data: &Value) -> Result<Model, String> {
+    parse_posed(data, &|_| None)
+}
+
+/// Like `parse`, with bones moved as in one frame of an animation.
+pub fn parse_posed(data: &Value, pose: &dyn Fn(&str) -> Option<Pose>) -> Result<Model, String> {
     let (geo, old) = if let Some(list) = data["minecraft:geometry"].as_array() {
         (list.first().ok_or("The file has no geometry in it.")?.clone(), false)
     } else if let Some((_, g)) = data.as_object().and_then(|o| o.iter().find(|(k, _)| k.starts_with("geometry."))) {
@@ -121,11 +139,20 @@ pub fn parse(data: &Value) -> Result<Model, String> {
     let by_name: HashMap<String, &Value> = bones.iter().filter_map(|b| Some((b["name"].as_str()?.to_lowercase(), b))).collect();
 
     // Each bone's own turn, then its parents' turns.
-    fn chain(name: &str, by_name: &HashMap<String, &Value>, depth: usize) -> Affine {
+    fn chain(name: &str, by_name: &HashMap<String, &Value>, pose: &dyn Fn(&str) -> Option<Pose>, depth: usize) -> Affine {
         let Some(b) = by_name.get(&name.to_lowercase()) else { return Affine::ID };
-        let own = Affine::turn(v3(&b["rotation"]).unwrap_or([0.0; 3]), v3(&b["pivot"]).unwrap_or([0.0; 3]));
+        let p = pose(b["name"].as_str().unwrap_or(name)).unwrap_or_default();
+        let base = v3(&b["rotation"]).unwrap_or([0.0; 3]);
+        let pivot = v3(&b["pivot"]).unwrap_or([0.0; 3]);
+        let turn = Affine::turn([base[0] + p.rot[0], base[1] + p.rot[1], base[2] + p.rot[2]], pivot);
+        let s = p.scale;
+        let size = Affine {
+            m: [[s[0], 0.0, 0.0], [0.0, s[1], 0.0], [0.0, 0.0, s[2]]],
+            t: [pivot[0] * (1.0 - s[0]), pivot[1] * (1.0 - s[1]), pivot[2] * (1.0 - s[2])],
+        };
+        let own = turn.then(&size);
         match b["parent"].as_str() {
-            Some(p) if depth < 64 && !p.eq_ignore_ascii_case(name) => chain(p, by_name, depth + 1).then(&own),
+            Some(p) if depth < 64 && !p.eq_ignore_ascii_case(name) => chain(p, by_name, pose, depth + 1).then(&own),
             _ => own,
         }
     }
@@ -134,7 +161,7 @@ pub fn parse(data: &Value) -> Result<Model, String> {
     for b in &bones {
         let name = b["name"].as_str().unwrap_or("bone");
         model.bones.push(name.to_string());
-        let bone_t = chain(name, &by_name, 0);
+        let bone_t = chain(name, &by_name, pose, 0);
         let bone_mirror = b["mirror"].as_bool().unwrap_or(false);
         for c in b["cubes"].as_array().into_iter().flatten() {
             let (Some(origin), Some(size)) = (v3(&c["origin"]), v3(&c["size"])) else { continue };
