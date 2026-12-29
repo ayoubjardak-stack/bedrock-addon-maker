@@ -208,6 +208,7 @@ impl PartEditor {
             ui.add_space(14.0);
             // ---------------- textures and JSON
             ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(egui::Align::Min), |ui| {
+                let custom_model = matches!(&self.draft, PartDef::Entity(x) if x.model == "custom");
                 ui.horizontal_wrapped(|ui| {
                     for i in 0..self.painters.len() {
                         let label = self.painters[i].0.clone();
@@ -217,6 +218,9 @@ impl PartEditor {
                     }
                     if tab(ui, "JSON", self.right_tab == self.painters.len()) {
                         self.right_tab = self.painters.len();
+                    }
+                    if custom_model && tab(ui, "3D Preview", self.right_tab == self.painters.len() + 1) {
+                        self.right_tab = self.painters.len() + 1;
                     }
                 });
                 ui.add_space(8.0);
@@ -274,6 +278,23 @@ impl PartEditor {
                         }
                     } else {
                         self.painters[tab_i].1.ui(ui, &guides);
+                    }
+                } else if custom_model && self.right_tab == self.painters.len() + 1 {
+                    if let PartDef::Entity(entity) = &self.draft {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Drag the preview to rotate the model.").size(12.5).color(MUTED));
+                            if let Some(path) = find_geometry_path(addon, &entity.geometry) {
+                                if button(ui, Look::Outline, Some(Icon::Open), "Edit in Blockbench", 0.0, 34.0)
+                                    .on_hover_text("Open the model in the Blockbench editor inside Fire Maker.")
+                                    .clicked()
+                                {
+                                    action = EditorAction::OpenBlockbench(path);
+                                }
+                            } else {
+                                ui.label(RichText::new("Geometry file not found in this add-on.").size(12.5).color(DANGER));
+                            }
+                        });
+                        draw_model_preview(ui, addon, &entity.geometry, &mut self.preview_yaw, &mut self.preview_pitch);
                     }
                 } else {
                     let files = self.preview_files(&ns);
