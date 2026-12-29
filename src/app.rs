@@ -871,7 +871,7 @@ impl AddonMakerApp {
 
     fn unsaved(&self) -> bool {
         match &self.view {
-            View::Part(e) => e.dirty(),
+            View::Part(e) | View::Blockbench(e) => e.dirty(),
             View::Pack(p) => p.draft != p.saved,
             View::Files(f) => f.dirty(),
             View::Picker(_) | View::Home => false,
@@ -883,6 +883,35 @@ impl AddonMakerApp {
             self.view = View::Part(Box::new(PartEditor::new(a, def, is_new)));
             self.tab = Tab::Creator;
             self.selected = Some(slug.to_string());
+        }
+    }
+
+    fn load_blockbench_model(&mut self, path: &Path, ctx: &egui::Context) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.toast(ctx, format!("Could not read model for Blockbench: {error}"), true);
+                return;
+            }
+        };
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("model.geo.json");
+        let mut url = match egui_webview::Url::parse("https://web.blockbench.net/") {
+            Ok(url) => url,
+            Err(error) => {
+                self.toast(ctx, format!("Could not prepare Blockbench: {error}"), true);
+                return;
+            }
+        };
+        url.query_pairs_mut()
+            .append_pair("loadtype", "json")
+            .append_pair("loadname", name)
+            .append_pair("loaddata", &text);
+        match self.blockbench.as_mut() {
+            Some(webview) => webview.load_url(url),
+            None => {
+                let reason = self.blockbench_error.clone().unwrap_or_else(|| "No embedded webview is available in this build.".into());
+                self.toast(ctx, reason, true);
+            }
         }
     }
 
@@ -1557,6 +1586,7 @@ impl AddonMakerApp {
             View::Pack(p) => Some((p.saved.name.clone(), "Pack settings".into())),
             View::Files(f) => Some((self.ws.as_ref().and_then(|w| w.get(&f.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Files".into())),
             View::Picker(p) => Some((self.ws.as_ref().and_then(|w| w.get(&p.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Select item".into())),
+            View::Blockbench(e) => Some((self.ws.as_ref().and_then(|w| w.get(&e.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Blockbench".into())),
         };
         ui.horizontal(|ui| {
             ui.set_height(46.0);
