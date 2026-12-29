@@ -75,7 +75,11 @@ fn client() -> Result<reqwest::Client, String> {
 
 fn with_token(req: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
     let req = req.header("X-GitHub-Api-Version", "2022-11-28");
-    if token.trim().is_empty() { req } else { req.bearer_auth(token.trim()) }
+    if token.trim().is_empty() {
+        req
+    } else {
+        req.bearer_auth(token.trim())
+    }
 }
 
 async fn latest(token: &str) -> Result<Option<Release>, String> {
@@ -125,7 +129,8 @@ fn old_path(exe: &Path) -> PathBuf {
 pub fn swap(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let new = exe.with_extension("new.exe");
     let old = old_path(exe);
-    let no_write = |e: std::io::Error| format!("Couldn't write the update next to the app ({e}). If the app is in Program Files, install it again with the installer.");
+    let no_write =
+        |e: std::io::Error| format!("Couldn't write the update next to the app ({e}). If the app is in Program Files, install it again with the installer.");
     std::fs::write(&new, bytes).map_err(no_write)?;
     let _ = std::fs::remove_file(&old);
     if let Err(e) = std::fs::rename(exe, &old) {

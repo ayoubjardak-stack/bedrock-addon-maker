@@ -141,7 +141,9 @@ fn car() -> Build {
         .pair("body", "body", [6.0, 12.0, 19.0], [1.0, 1.0, 1.0], trim)
         .pair("body", "body", [11.0, 4.0, -2.0], [0.5, 1.0, 6.0], CHROME) // door handles strip
         .c("body", [-11.0, 1.0, -9.0], [22.0, 2.0, 18.0], DARK_METAL); // underside
-    for (n, z, x) in [("wheel_front_left", -13.0, 10.0), ("wheel_back_left", 13.0, 10.0), ("wheel_front_right", -13.0, -13.0), ("wheel_back_right", 13.0, -13.0)] {
+    for (n, z, x) in
+        [("wheel_front_left", -13.0, 10.0), ("wheel_back_left", 13.0, 10.0), ("wheel_front_right", -13.0, -13.0), ("wheel_back_right", 13.0, -13.0)]
+    {
         b.c(n, [x, 0.0, z - 4.0], [3.0, 8.0, 8.0], TIRE);
     }
     b
@@ -185,10 +187,11 @@ fn helicopter() -> Build {
     let paint = m(48, 140, 88, Paint);
     let stripe = m(240, 196, 60, Paint);
     let mut b = Build::default();
-    b.bone("root", None, [0.0, 0.0, 0.0])
-        .bone("body", Some("root"), [0.0, 8.0, 0.0])
-        .bone_r("rotor", Some("body"), [0.0, 21.0, -2.0], [0.0, 20.0, 0.0])
-        .bone("tail_rotor", Some("body"), [3.0, 15.0, 26.0]);
+    b.bone("root", None, [0.0, 0.0, 0.0]).bone("body", Some("root"), [0.0, 8.0, 0.0]).bone_r("rotor", Some("body"), [0.0, 21.0, -2.0], [0.0, 20.0, 0.0]).bone(
+        "tail_rotor",
+        Some("body"),
+        [3.0, 15.0, 26.0],
+    );
     b.c("body", [-6.0, 4.0, -12.0], [12.0, 10.0, 16.0], paint) // cabin
         .c("body", [-5.0, 4.0, -17.0], [10.0, 9.0, 5.0], GLASS) // nose glass
         .c("body", [-4.0, 4.0, -19.0], [8.0, 5.0, 2.0], paint) // chin
@@ -220,7 +223,11 @@ fn boat() -> Build {
     let deck = m(176, 128, 78, Plank);
     let sail = m(240, 238, 228, Fabric);
     let mut b = Build::default();
-    b.bone("root", None, [0.0, 0.0, 0.0]).bone("hull", Some("root"), [0.0, 4.0, 0.0]).bone("mast", Some("hull"), [0.0, 9.0, 3.0]).bone("rudder", Some("hull"), [0.0, 4.0, 18.0]);
+    b.bone("root", None, [0.0, 0.0, 0.0]).bone("hull", Some("root"), [0.0, 4.0, 0.0]).bone("mast", Some("hull"), [0.0, 9.0, 3.0]).bone(
+        "rudder",
+        Some("hull"),
+        [0.0, 4.0, 18.0],
+    );
     b.c("hull", [-7.0, 0.0, -14.0], [14.0, 3.0, 30.0], keel)
         .c("hull", [-9.0, 3.0, -16.0], [18.0, 5.0, 34.0], hull)
         .c("hull", [-7.0, 3.0, -20.0], [14.0, 5.0, 4.0], hull)
@@ -382,8 +389,7 @@ fn dragon() -> Build {
         .bone("right_front_leg", Some("body"), [-6.0, 11.0, -8.0])
         .bone("left_back_leg", Some("body"), [6.0, 12.0, 9.0])
         .bone("right_back_leg", Some("body"), [-6.0, 12.0, 9.0]);
-    b.c("body", [-6.0, 10.0, -12.0], [12.0, 10.0, 26.0], scales)
-        .c("body", [-5.0, 9.0, -11.0], [10.0, 1.0, 24.0], belly);
+    b.c("body", [-6.0, 10.0, -12.0], [12.0, 10.0, 26.0], scales).c("body", [-5.0, 9.0, -11.0], [10.0, 1.0, 24.0], belly);
     for z in [-10.0, -4.0, 2.0, 8.0] {
         b.c("body", [-1.0, 20.0, z], [2.0, 2.0, 3.0], horn);
     }
@@ -483,8 +489,7 @@ fn house() -> Build {
     let wood = m(140, 96, 58, Plank);
     let mut b = Build::default();
     b.bone("root", None, [0.0, 0.0, 0.0]).bone("house", Some("root"), [0.0, 0.0, 0.0]).bone("door", Some("house"), [3.0, 2.0, -14.0]);
-    b.c("house", [-17.0, 0.0, -14.0], [34.0, 2.0, 28.0], stone)
-        .c("house", [-16.0, 2.0, -13.0], [32.0, 16.0, 26.0], wall);
+    b.c("house", [-17.0, 0.0, -14.0], [34.0, 2.0, 28.0], stone).c("house", [-16.0, 2.0, -13.0], [32.0, 16.0, 26.0], wall);
     for (x, z) in [(-17.0, -14.0), (15.0, -14.0), (-17.0, 12.0), (15.0, 12.0)] {
         b.c("house", [x, 2.0, z], [2.0, 16.0, 2.0], log);
     }

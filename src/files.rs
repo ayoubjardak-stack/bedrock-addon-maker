@@ -58,7 +58,9 @@ fn managed(addon: &Addon, pack: &str, rel: &Path) -> Option<&'static str> {
                 _ => {}
             }
             if files.iter().any(|(p, f)| *p == pack && *f == r) {
-                return Some("Made from a form. Changes here are replaced when you save that form. Use its Extra components box, or press Edit as files there.");
+                return Some(
+                    "Made from a form. Changes here are replaced when you save that form. Use its Extra components box, or press Edit as files there.",
+                );
             }
         }
     }
@@ -296,10 +298,7 @@ impl FilesView {
             match r.inner {
                 Some(true) => {
                     let clean = path.trim().replace('\\', "/");
-                    let ok = (clean.starts_with("BP/") || clean.starts_with("RP/"))
-                        && !clean.contains("..")
-                        && !clean.ends_with('/')
-                        && clean.len() > 3;
+                    let ok = (clean.starts_with("BP/") || clean.starts_with("RP/")) && !clean.contains("..") && !clean.ends_with('/') && clean.len() > 3;
                     if !ok {
                         self.error = Some("The path must start with BP/ or RP/ and name a file.".into());
                     } else {

@@ -5,8 +5,8 @@
 //! the Files view.
 
 use crate::project::{
-    default_script_entry, default_script_version, file_safe, identifier, io, list_files, new_uuid, now_secs, read_json,
-    write_addon, Addon, AddonMeta, Result, Workspace,
+    default_script_entry, default_script_version, file_safe, identifier, io, list_files, new_uuid, now_secs, read_json, write_addon, Addon, AddonMeta, Result,
+    Workspace,
 };
 use serde_json::Value;
 use std::fs;
@@ -77,8 +77,7 @@ fn find_packs(root: &Path, depth: usize, out: &mut Vec<Pack>) {
     }
     let manifest = root.join("manifest.json");
     if let Some(v) = read_json(&manifest) {
-        let types: Vec<String> =
-            v["modules"].as_array().map(|m| m.iter().filter_map(|x| x["type"].as_str().map(String::from)).collect()).unwrap_or_default();
+        let types: Vec<String> = v["modules"].as_array().map(|m| m.iter().filter_map(|x| x["type"].as_str().map(String::from)).collect()).unwrap_or_default();
         let kind = if types.iter().any(|t| t == "data" || t == "script") {
             Some(Kind::Behavior)
         } else if types.iter().any(|t| t == "resources") {
@@ -185,18 +184,18 @@ pub fn import(ws: &mut Workspace, src: &Path) -> Result<(Vec<String>, Vec<String
         if p.kind != Kind::Behavior {
             continue;
         }
-        let deps: Vec<String> = p.manifest["dependencies"]
-            .as_array()
-            .map(|d| d.iter().filter_map(|x| x["uuid"].as_str().map(|s| s.to_lowercase())).collect())
-            .unwrap_or_default();
+        let deps: Vec<String> =
+            p.manifest["dependencies"].as_array().map(|d| d.iter().filter_map(|x| x["uuid"].as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default();
         let rp = packs.iter().enumerate().position(|(j, r)| {
-            r.kind == Kind::Resource && !used[j] && (deps.contains(&uuid_of(&r.manifest)) || {
-                let rdeps: Vec<String> = r.manifest["dependencies"]
-                    .as_array()
-                    .map(|d| d.iter().filter_map(|x| x["uuid"].as_str().map(|s| s.to_lowercase())).collect())
-                    .unwrap_or_default();
-                rdeps.contains(&uuid_of(&p.manifest))
-            })
+            r.kind == Kind::Resource
+                && !used[j]
+                && (deps.contains(&uuid_of(&r.manifest)) || {
+                    let rdeps: Vec<String> = r.manifest["dependencies"]
+                        .as_array()
+                        .map(|d| d.iter().filter_map(|x| x["uuid"].as_str().map(|s| s.to_lowercase())).collect())
+                        .unwrap_or_default();
+                    rdeps.contains(&uuid_of(&p.manifest))
+                })
         });
         used[i] = true;
         if let Some(j) = rp {
@@ -242,10 +241,7 @@ pub fn import(ws: &mut Workspace, src: &Path) -> Result<(Vec<String>, Vec<String
             script_module_uuid: script.as_ref().and_then(|s| s["uuid"].as_str().map(String::from)).unwrap_or_else(new_uuid),
             scripts: script.is_some(),
             script_version,
-            script_entry: script
-                .as_ref()
-                .and_then(|s| s["entry"].as_str().map(String::from))
-                .unwrap_or_else(default_script_entry),
+            script_entry: script.as_ref().and_then(|s| s["entry"].as_str().map(String::from)).unwrap_or_else(default_script_entry),
             folder: None,
             created: now_secs(),
             imported: true,
@@ -326,7 +322,11 @@ mod tests {
         fs::create_dir_all(bp.join("texts")).unwrap();
         fs::write(bp.join("texts/en_US.lang"), "pack.name=Guns Plus\npack.description=Lots of guns\n").unwrap();
         fs::write(bp.join("scripts/index.js"), "// mine").unwrap();
-        write_json(&bp.join("items/pistol.json"), &json!({"format_version":"1.20.80","minecraft:item":{"description":{"identifier":"guns:pistol"},"components":{}}})).unwrap();
+        write_json(
+            &bp.join("items/pistol.json"),
+            &json!({"format_version":"1.20.80","minecraft:item":{"description":{"identifier":"guns:pistol"},"components":{}}}),
+        )
+        .unwrap();
         let (slugs, notes) = import(&mut w, &src).unwrap();
         assert_eq!(notes.len(), 1, "notes that a resource pack was added");
         let a = w.get(&slugs[0]).unwrap().clone();

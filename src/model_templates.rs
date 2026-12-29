@@ -196,7 +196,11 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
             } else {
                 let streak = ((x + y) % 7 == 0) || ((x + y + 1) % 7 == 0 && w > 5);
                 let c = tint(base, 0.9 + (1.0 - y as f32 / h.max(1) as f32) * 0.25);
-                if streak { mix(c, [235, 248, 255, 255], 0.55) } else { c }
+                if streak {
+                    mix(c, [235, 248, 255, 255], 0.55)
+                } else {
+                    c
+                }
             }
         }
         Style::Tire => {
@@ -209,7 +213,11 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
                     [70, 74, 80, 255]
                 } else if d < r * 0.62 {
                     let spoke = (x as i32 - cx as i32).abs() <= 0 || (y as i32 - cy as i32).abs() <= 0;
-                    if spoke { [150, 156, 164, 255] } else { [196, 202, 210, 255] }
+                    if spoke {
+                        [150, 156, 164, 255]
+                    } else {
+                        [196, 202, 210, 255]
+                    }
                 } else if d < r * 0.72 {
                     [120, 124, 130, 255]
                 } else {
@@ -230,47 +238,87 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
             let seam = y % 4 == 3;
             let joint = (x + (y / 4) * 5) % 11 == 0;
             let grain = noise(x / 3, y, seed) * 0.06;
-            if seam || joint { tint(base, 0.7) } else { tint(base, 1.0 + grain + n * 0.03) }
+            if seam || joint {
+                tint(base, 0.7)
+            } else {
+                tint(base, 1.0 + grain + n * 0.03)
+            }
         }
         Style::Log => match side {
             Side::Top | Side::Bottom if w > 2 && h > 2 => {
                 let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
                 let d = (x as f32 - cx).abs().max((y as f32 - cy).abs());
-                if border { tint(base, 0.8) } else if (d as u32) % 2 == 0 { mix(base, [214, 176, 120, 255], 0.55) } else { mix(base, [190, 150, 98, 255], 0.5) }
+                if border {
+                    tint(base, 0.8)
+                } else if (d as u32) % 2 == 0 {
+                    mix(base, [214, 176, 120, 255], 0.55)
+                } else {
+                    mix(base, [190, 150, 98, 255], 0.5)
+                }
             }
             _ => {
-                if (x + (noise(x, 0, seed) * 2.0).abs() as u32) % 3 == 0 { tint(base, 0.74) } else { tint(base, 1.0 + n * 0.06) }
+                if (x + (noise(x, 0, seed) * 2.0).abs() as u32) % 3 == 0 {
+                    tint(base, 0.74)
+                } else {
+                    tint(base, 1.0 + n * 0.06)
+                }
             }
         },
         Style::Stone => {
             let cell = noise(x / 3, y / 3, seed);
             let crack = x % 3 == 0 && noise(x, y / 3, seed ^ 9) > 0.3;
-            if crack { tint(base, 0.72) } else { tint(base, 1.0 + cell * 0.12 + n * 0.04) }
+            if crack {
+                tint(base, 0.72)
+            } else {
+                tint(base, 1.0 + cell * 0.12 + n * 0.04)
+            }
         }
         Style::Brick => {
             let row = y / 3;
             let mortar = y % 3 == 2 || (x + if row % 2 == 0 { 0 } else { 3 }) % 6 == 5;
-            if mortar { [186, 180, 170, 255] } else { tint(base, 1.0 + noise(x / 6, row, seed) * 0.1 + n * 0.03) }
+            if mortar {
+                [186, 180, 170, 255]
+            } else {
+                tint(base, 1.0 + noise(x / 6, row, seed) * 0.1 + n * 0.03)
+            }
         }
         Style::Shingle => {
             let row = y / 2;
             let edge = y % 2 == 1 || (x + if row % 2 == 0 { 0 } else { 2 }) % 4 == 3;
-            if edge { tint(base, 0.74) } else { tint(base, 1.0 + noise(x / 4, row, seed) * 0.1 + n * 0.03) }
+            if edge {
+                tint(base, 0.74)
+            } else {
+                tint(base, 1.0 + noise(x / 4, row, seed) * 0.1 + n * 0.03)
+            }
         }
         Style::Plaster => tint(base, 1.0 + n * 0.035 + if noise(x, y, seed ^ 3) > 0.92 { -0.12 } else { 0.0 }),
         Style::Scales => {
             let row = y / 2;
             let sx = (x + if row % 2 == 0 { 0 } else { 1 }) % 3;
-            let k = if y % 2 == 1 { 0.8 } else if sx == 1 { 1.1 } else { 0.95 };
+            let k = if y % 2 == 1 {
+                0.8
+            } else if sx == 1 {
+                1.1
+            } else {
+                0.95
+            };
             let belly_light = if side == Side::Bottom { 1.15 } else { 1.0 };
             tint(base, k * belly_light + n * 0.03)
         }
         Style::Belly => {
-            if y % 3 == 2 { tint(base, 0.84) } else { tint(base, 1.0 + n * 0.03) }
+            if y % 3 == 2 {
+                tint(base, 0.84)
+            } else {
+                tint(base, 1.0 + n * 0.03)
+            }
         }
         Style::Membrane => {
             let vein = (x + y) % 6 == 0 || x % 8 == 0;
-            if vein { tint(base, 0.68) } else { tint(base, 1.0 + n * 0.05) }
+            if vein {
+                tint(base, 0.68)
+            } else {
+                tint(base, 1.0 + n * 0.05)
+            }
         }
         Style::Fabric => tint(base, if (x + y) % 2 == 0 { 1.0 } else { 0.95 } + n * 0.02),
         Style::Rubber => tint(base, 1.0 + n * 0.1),
@@ -288,10 +336,18 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
             tint(base, 1.05 - t * 0.25 + n * 0.03)
         }
         Style::Teeth => {
-            if x % 2 == 1 { [70, 40, 36, 255] } else { tint(base, 1.0 + n * 0.03) }
+            if x % 2 == 1 {
+                [70, 40, 36, 255]
+            } else {
+                tint(base, 1.0 + n * 0.03)
+            }
         }
         Style::Eye => {
-            if w >= 2 && x == w / 2 { [20, 18, 16, 255] } else { base }
+            if w >= 2 && x == w / 2 {
+                [20, 18, 16, 255]
+            } else {
+                base
+            }
         }
     };
     // A little shading by side, so the model reads well in the game's flat light.
@@ -359,7 +415,10 @@ pub fn list_user_templates(root: &Path) -> Vec<UserTemplate> {
         if content::read_geometry(&project::strip_comments(&text)).is_err() {
             continue;
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().trim_end_matches(".geo.json").trim_end_matches(".json").replace('_', " ")).unwrap_or_else(|| "My model".into());
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().trim_end_matches(".geo.json").trim_end_matches(".json").replace('_', " "))
+            .unwrap_or_else(|| "My model".into());
         let texture = path.with_extension("png");
         out.push(UserTemplate { name, geometry_path: path, texture_path: texture.is_file().then_some(texture) });
     }
@@ -432,15 +491,11 @@ pub fn install_preset(addon: &Addon, entity: &mut EntityDef, key: &str) -> Resul
     let value = geometry_json(namespace, &id, key)?;
     let model_dir = addon.rp_dir().join("models/entity");
     std::fs::create_dir_all(&model_dir).map_err(|e| e.to_string())?;
-    std::fs::write(
-        model_dir.join(format!("{namespace}_{id}.geo.json")),
-        serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("Could not write model geometry: {e}"))?;
+    std::fs::write(model_dir.join(format!("{namespace}_{id}.geo.json")), serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("Could not write model geometry: {e}"))?;
     let tex_dir = addon.rp_dir().join("textures/entity");
     std::fs::create_dir_all(&tex_dir).map_err(|e| e.to_string())?;
-    std::fs::write(tex_dir.join(format!("{namespace}_{id}.png")), texture_for(key).png())
-        .map_err(|e| format!("Could not write model texture: {e}"))?;
+    std::fs::write(tex_dir.join(format!("{namespace}_{id}.png")), texture_for(key).png()).map_err(|e| format!("Could not write model texture: {e}"))?;
     entity.model = "custom".into();
     entity.geometry = geometry_id;
     entity.animate = false;
@@ -534,7 +589,14 @@ mod look {
             let tex = super::texture_for(p.key);
             std::fs::write(format!("/tmp/models/{}_tex.png", p.key), tex.png()).unwrap();
             for (i, (yaw, pitch)) in [(0.7f32, 0.35f32), (2.6, 0.35), (-1.2, 0.35), (0.0, 1.4)].iter().enumerate() {
-                let px = crate::geo::render(&model, Some(&tex), 360, 360, crate::geo::View { yaw: *yaw, pitch: *pitch, zoom: 1.0 }, &crate::geo::Options { ss: 2, floor: true, background: [22, 26, 32, 255], tight: false });
+                let px = crate::geo::render(
+                    &model,
+                    Some(&tex),
+                    360,
+                    360,
+                    crate::geo::View { yaw: *yaw, pitch: *pitch, zoom: 1.0 },
+                    &crate::geo::Options { ss: 2, floor: true, background: [22, 26, 32, 255], tight: false },
+                );
                 std::fs::write(format!("/tmp/models/{}_{i}.png", p.key), px.png()).unwrap();
             }
             std::fs::write(format!("/tmp/models/{}_icon.png", p.key), super::preview_icon(p.key).png()).unwrap();

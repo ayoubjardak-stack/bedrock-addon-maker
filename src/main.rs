@@ -53,9 +53,5 @@ fn main() -> eframe::Result {
         options.viewport = options.viewport.with_transparent(true);
         egui_webview::platform::win32::apply_wgpu_configuration(&mut options.wgpu_options);
     }
-    eframe::run_native(
-        "Fire Maker",
-        options,
-        Box::new(|cc| Ok(Box::new(app::AddonMakerApp::new(cc)))),
-    )
+    eframe::run_native("Fire Maker", options, Box::new(|cc| Ok(Box::new(app::AddonMakerApp::new(cc)))))
 }

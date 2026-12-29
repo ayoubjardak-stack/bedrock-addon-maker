@@ -80,8 +80,6 @@ fn b64(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-
-
 fn url_component(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -102,7 +100,10 @@ fn github_name(s: &str, label: &str) -> Result<String, String> {
 }
 
 fn github_ref(s: &str) -> Result<String, String> {
-    if s.is_empty() || s.len() > 200 || s.starts_with('/') || s.contains("..")
+    if s.is_empty()
+        || s.len() > 200
+        || s.starts_with('/')
+        || s.contains("..")
         || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
     {
         return Err("Invalid GitHub branch or tag name.".into());
@@ -121,10 +122,13 @@ fn github_get(url: String) -> Result<Value, String> {
                 .timeout(std::time::Duration::from_secs(20))
                 .build()
                 .map_err(|e| e.to_string())?;
-            let response = client.get(url)
+            let response = client
+                .get(url)
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
-                .send().await.map_err(|_| "Couldn't reach GitHub. Check your internet connection.".to_string())?;
+                .send()
+                .await
+                .map_err(|_| "Couldn't reach GitHub. Check your internet connection.".to_string())?;
             let status = response.status();
             let bytes = response.bytes().await.map_err(|e| e.to_string())?;
             if bytes.len() > 2 * 1024 * 1024 {
@@ -141,14 +145,13 @@ fn github_get(url: String) -> Result<Value, String> {
             }
             serde_json::from_slice(&bytes).map_err(|e| format!("GitHub returned invalid JSON: {e}"))
         })
-    }).join().map_err(|_| "The GitHub request thread stopped unexpectedly.".to_string())?
+    })
+    .join()
+    .map_err(|_| "The GitHub request thread stopped unexpectedly.".to_string())?
 }
 
 fn repo_args(a: &Value) -> Result<(String, String), String> {
-    Ok((
-        github_name(need(a, "owner")?, "owner")?,
-        github_name(need(a, "repo")?, "repository name")?,
-    ))
+    Ok((github_name(need(a, "owner")?, "owner")?, github_name(need(a, "repo")?, "repository name")?))
 }
 
 fn safe_pack_relative(path: &str) -> Result<PathBuf, String> {
@@ -210,8 +213,6 @@ pub fn tools() -> Value {
     ])
 }
 
-
-
 /// Capabilities granted specifically to the in-app AI agent.
 /// Public GitHub access and higher-impact actions are opt-in in Settings.
 #[derive(Clone, Default)]
@@ -224,16 +225,19 @@ pub struct ToolAccess {
 
 pub fn tools_for_access(access: &ToolAccess) -> Value {
     let Value::Array(all) = tools() else { return json!([]) };
-    let visible: Vec<Value> = all.into_iter().filter(|t| {
-        let name = t["name"].as_str().unwrap_or("");
-        match name {
-            "delete_part" => access.delete_parts,
-            "export_addon" => access.export,
-            "install_addon" => access.install,
-            "github_search_repositories" | "github_list_repo_tree" | "github_read_repo_file" => access.github_read,
-            _ => true,
-        }
-    }).collect();
+    let visible: Vec<Value> = all
+        .into_iter()
+        .filter(|t| {
+            let name = t["name"].as_str().unwrap_or("");
+            match name {
+                "delete_part" => access.delete_parts,
+                "export_addon" => access.export,
+                "install_addon" => access.install,
+                "github_search_repositories" | "github_list_repo_tree" | "github_read_repo_file" => access.github_read,
+                _ => true,
+            }
+        })
+        .collect();
     json!(visible)
 }
 
@@ -282,7 +286,6 @@ impl Server {
         }
         Ok(v)
     }
-
 
     fn pack_file_path(&self, slug: &str, pack: &str, relative: &str, create_parent: bool) -> Result<(Addon, PathBuf, PathBuf), String> {
         let pack = match pack {
@@ -364,7 +367,26 @@ impl Server {
                     .iter()
                     .map(|t| json!({ "template": t.key, "name": t.name, "group": t.group, "about": t.about, "tiers": templates::tiers_of(t).iter().map(|x| x.key).collect::<Vec<_>>() }))
                     .collect();
-                let drawn = ["ingot", "nugget", "gem", "dust", "orb", "coin", "ring", "key", "stick", "wand", "bread", "carrot", "steak", "egg", "pearl", "xp_bottle", "wind_charge", "golden_food"];
+                let drawn = [
+                    "ingot",
+                    "nugget",
+                    "gem",
+                    "dust",
+                    "orb",
+                    "coin",
+                    "ring",
+                    "key",
+                    "stick",
+                    "wand",
+                    "bread",
+                    "carrot",
+                    "steak",
+                    "egg",
+                    "pearl",
+                    "xp_bottle",
+                    "wind_charge",
+                    "golden_food",
+                ];
                 Ok(json!({
                     "item_templates": items,
                     "extra_item_drawings": drawn,
@@ -381,7 +403,13 @@ impl Server {
                 let form = NewAddon {
                     name: need(a, "name")?.into(),
                     description: arg(a, "description").unwrap_or("").into(),
-                    namespace: arg(a, "namespace").map(String::from).unwrap_or_else(|| if self.author.trim().is_empty() { "mod".into() } else { crate::project::identifier(&self.author) }),
+                    namespace: arg(a, "namespace").map(String::from).unwrap_or_else(|| {
+                        if self.author.trim().is_empty() {
+                            "mod".into()
+                        } else {
+                            crate::project::identifier(&self.author)
+                        }
+                    }),
                     author: self.author.clone(),
                     folder: None,
                 };
@@ -444,7 +472,8 @@ impl Server {
                     "furnace" | "smelting" => RecipeKind::Furnace,
                     k => return Err(format!("Unknown recipe kind \"{k}\".")),
                 };
-                let mut grid: Vec<String> = a.get("grid").and_then(|g| g.as_array()).map(|g| g.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
+                let mut grid: Vec<String> =
+                    a.get("grid").and_then(|g| g.as_array()).map(|g| g.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
                 grid.resize(9, String::new());
                 let count = a.get("count").and_then(|c| c.as_u64()).unwrap_or(1) as u32;
                 let r = RecipeDef { id: String::new(), kind, grid, result: need(a, "result")?.into(), count };
@@ -482,11 +511,19 @@ impl Server {
                 let def = addon.meta.get_part(part, id).ok_or_else(|| format!("No {} \"{id}\".", part.name().to_lowercase()))?;
                 let paths = addon.textures_of(&def);
                 let (label, path) = match arg(a, "label") {
-                    Some(l) => paths.iter().find(|(x, _)| x.eq_ignore_ascii_case(l)).cloned().ok_or_else(|| format!("No texture \"{l}\". It has: {:?}", paths.iter().map(|p| &p.0).collect::<Vec<_>>()))?,
+                    Some(l) => paths
+                        .iter()
+                        .find(|(x, _)| x.eq_ignore_ascii_case(l))
+                        .cloned()
+                        .ok_or_else(|| format!("No texture \"{l}\". It has: {:?}", paths.iter().map(|p| &p.0).collect::<Vec<_>>()))?,
                     None => paths.first().cloned().ok_or("This part has no texture.")?,
                 };
                 let png = if let Some(name) = arg(a, "library") {
-                    templates::library().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, p)| p.png()).ok_or_else(|| format!("No library texture \"{name}\". See list_templates."))?
+                    templates::library()
+                        .into_iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                        .map(|(_, p)| p.png())
+                        .ok_or_else(|| format!("No library texture \"{name}\". See list_templates."))?
                 } else {
                     let bytes = b64(need(a, "png_base64")?)?;
                     crate::art::Pixels::from_png(&bytes).ok_or("That isn't a png the app can read (up to 1024 pixels).")?.png()
@@ -501,7 +538,8 @@ impl Server {
                 self.ws.add_tick_function(&slug, name)?;
                 if let Some(cmds) = arg(a, "commands") {
                     let addon = self.addon(&slug)?;
-                    let file = addon.bp_dir().join("functions").join(format!("{}.mcfunction", name.trim_end_matches(".mcfunction").to_lowercase().replace(' ', "_")));
+                    let file =
+                        addon.bp_dir().join("functions").join(format!("{}.mcfunction", name.trim_end_matches(".mcfunction").to_lowercase().replace(' ', "_")));
                     let text: String = cmds.lines().map(|l| l.trim().trim_start_matches('/')).filter(|l| !l.is_empty()).map(|l| format!("{l}\n")).collect();
                     std::fs::write(file, text).map_err(|e| e.to_string())?;
                 }
@@ -539,8 +577,7 @@ impl Server {
                     _ => return Err("Pack must be BP or RP.".into()),
                 };
                 let files = crate::project::list_files(&addon.dir.join(pack));
-                let result: Vec<String> = files.iter().take(500)
-                    .map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+                let result: Vec<String> = files.iter().take(500).map(|p| p.to_string_lossy().replace('\\', "/")).collect();
                 Ok(json!({ "pack": pack, "files": result, "total": files.len(), "truncated": files.len() > 500 }))
             }
             "read_pack_file" => {
@@ -595,14 +632,22 @@ impl Server {
                 let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10);
                 let url = format!("https://api.github.com/search/repositories?q={}&per_page={limit}&sort=updated", url_component(query));
                 let result = github_get(url)?;
-                let repos: Vec<Value> = result["items"].as_array().into_iter().flatten().take(limit as usize).map(|r| json!({
-                    "full_name": r["full_name"],
-                    "description": r["description"],
-                    "html_url": r["html_url"],
-                    "default_branch": r["default_branch"],
-                    "language": r["language"],
-                    "stars": r["stargazers_count"]
-                })).collect();
+                let repos: Vec<Value> = result["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(limit as usize)
+                    .map(|r| {
+                        json!({
+                            "full_name": r["full_name"],
+                            "description": r["description"],
+                            "html_url": r["html_url"],
+                            "default_branch": r["default_branch"],
+                            "language": r["language"],
+                            "stars": r["stargazers_count"]
+                        })
+                    })
+                    .collect();
                 Ok(json!({ "repositories": repos, "total_count": result["total_count"] }))
             }
             "github_list_repo_tree" => {
@@ -615,10 +660,21 @@ impl Server {
                     }
                 };
                 let tree = github_get(format!("https://api.github.com/repos/{owner}/{repo}/git/trees/{}?recursive=1", url_component(&branch)))?;
-                let entries: Vec<Value> = tree["tree"].as_array().into_iter().flatten().filter(|x| x["type"] == "blob").take(300).map(|x| json!({
-                    "path": x["path"], "size": x["size"]
-                })).collect();
-                Ok(json!({ "repository": format!("{owner}/{repo}"), "ref": branch, "files": entries, "truncated": tree["truncated"].as_bool().unwrap_or(false) || tree["tree"].as_array().is_some_and(|a| a.len() > 300) }))
+                let entries: Vec<Value> = tree["tree"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| x["type"] == "blob")
+                    .take(300)
+                    .map(|x| {
+                        json!({
+                            "path": x["path"], "size": x["size"]
+                        })
+                    })
+                    .collect();
+                Ok(
+                    json!({ "repository": format!("{owner}/{repo}"), "ref": branch, "files": entries, "truncated": tree["truncated"].as_bool().unwrap_or(false) || tree["tree"].as_array().is_some_and(|a| a.len() > 300) }),
+                )
             }
             "github_read_repo_file" => {
                 let (owner, repo) = repo_args(a)?;
@@ -653,7 +709,8 @@ impl Server {
             }
             "install_addon" => {
                 let addon = self.addon(&self.slug(a)?)?;
-                let dir = crate::install::find_com_mojang(self.minecraft.as_deref()).ok_or("Minecraft's com.mojang folder wasn't found on this computer. Set it in the app's Settings.")?;
+                let dir = crate::install::find_com_mojang(self.minecraft.as_deref())
+                    .ok_or("Minecraft's com.mojang folder wasn't found on this computer. Set it in the app's Settings.")?;
                 let (bp, rp) = crate::install::install(&addon, &dir)?;
                 Ok(json!({ "behavior_pack": bp.display().to_string(), "resource_pack": rp.display().to_string() }))
             }
@@ -746,7 +803,11 @@ mod tests {
 
         let r = call(&mut s, "create_addon", json!({ "name": "Ruby Mod" }));
         assert_eq!(r["isError"], false, "{r}");
-        let r = call(&mut s, "add_item", json!({ "addon": "Ruby Mod", "name": "Ruby Sword", "template": "sword", "tier": "custom", "settings": { "damage": 9, "hit_effect": "wither" } }));
+        let r = call(
+            &mut s,
+            "add_item",
+            json!({ "addon": "Ruby Mod", "name": "Ruby Sword", "template": "sword", "tier": "custom", "settings": { "damage": 9, "hit_effect": "wither" } }),
+        );
         assert_eq!(r["isError"], false, "{r}");
         assert!(r["content"][0]["text"].as_str().unwrap().contains("/give @s ayub:ruby_sword"));
         let r = call(&mut s, "add_item", json!({ "addon": "Ruby Mod", "name": "Ruby", "template": "gem" }));
@@ -778,24 +839,36 @@ mod tests {
         let r = call(&mut s, "create_addon", json!({ "name": "File Tools Mod" }));
         assert_eq!(r["isError"], false, "{r}");
 
-        let first = call(&mut s, "write_pack_file", json!({
-            "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js",
-            "content": "console.warn('first version');"
-        }));
+        let first = call(
+            &mut s,
+            "write_pack_file",
+            json!({
+                "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js",
+                "content": "console.warn('first version');"
+            }),
+        );
         assert_eq!(first["isError"], false, "{first}");
 
-        let second = call(&mut s, "write_pack_file", json!({
-            "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js",
-            "content": "console.warn('second version');"
-        }));
+        let second = call(
+            &mut s,
+            "write_pack_file",
+            json!({
+                "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js",
+                "content": "console.warn('second version');"
+            }),
+        );
         assert_eq!(second["isError"], false, "{second}");
         let info: Value = serde_json::from_str(second["content"][0]["text"].as_str().unwrap()).unwrap();
         let backup = info["backup"].as_str().expect("overwriting a file should make a backup");
         assert!(std::fs::read_to_string(backup).unwrap().contains("first version"));
 
-        let read = call(&mut s, "read_pack_file", json!({
-            "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js"
-        }));
+        let read = call(
+            &mut s,
+            "read_pack_file",
+            json!({
+                "addon": "File Tools Mod", "pack": "BP", "path": "scripts/main.js"
+            }),
+        );
         assert_eq!(read["isError"], false, "{read}");
         assert!(read["content"][0]["text"].as_str().unwrap().contains("second version"));
 
@@ -803,9 +876,13 @@ mod tests {
         assert_eq!(list["isError"], false, "{list}");
         assert!(list["content"][0]["text"].as_str().unwrap().contains("scripts/main.js"));
 
-        let escape = call(&mut s, "write_pack_file", json!({
-            "addon": "File Tools Mod", "pack": "BP", "path": "../outside.txt", "content": "not allowed"
-        }));
+        let escape = call(
+            &mut s,
+            "write_pack_file",
+            json!({
+                "addon": "File Tools Mod", "pack": "BP", "path": "../outside.txt", "content": "not allowed"
+            }),
+        );
         assert_eq!(escape["isError"], true);
     }
 
@@ -813,8 +890,7 @@ mod tests {
     fn in_app_agent_permissions_hide_and_block_sensitive_tools() {
         let (_d, mut s) = server();
         let access = ToolAccess::default();
-        let names: Vec<String> = tools_for_access(&access).as_array().unwrap().iter()
-            .filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        let names: Vec<String> = tools_for_access(&access).as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
         assert!(!names.iter().any(|n| n == "delete_part" || n == "export_addon" || n == "install_addon"));
         assert!(!names.iter().any(|n| n.starts_with("github_")));
         assert!(names.iter().any(|n| n == "write_pack_file"));

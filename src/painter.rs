@@ -267,14 +267,18 @@ impl PixelPainter {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            let swatches: Vec<Color32> =
-                PALETTE.iter().map(|c| Color32::from_rgb(c[0], c[1], c[2])).chain(self.recent.iter().copied()).collect();
+            let swatches: Vec<Color32> = PALETTE.iter().map(|c| Color32::from_rgb(c[0], c[1], c[2])).chain(self.recent.iter().copied()).collect();
             for c in swatches {
                 let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                 checker(ui.painter(), r, 4.5);
                 ui.painter().rect_filled(r, 3.0, c);
                 let sel = c == self.color;
-                ui.painter().rect_stroke(r, 3.0, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { accent() } else { Color32::from_gray(80) }), StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    r,
+                    3.0,
+                    Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { accent() } else { Color32::from_gray(80) }),
+                    StrokeKind::Inside,
+                );
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.color = c;
                     if self.tool != Tool::Fill {
@@ -411,11 +415,7 @@ impl PixelPainter {
             self.stroking = false;
             self.last = None;
         }
-        ui.label(
-            RichText::new(format!("{w}×{h} pixels. Left click paints, right click erases. Ctrl+Z undoes."))
-                .size(12.0)
-                .color(MUTED),
-        );
+        ui.label(RichText::new(format!("{w}×{h} pixels. Left click paints, right click erases. Ctrl+Z undoes.")).size(12.0).color(MUTED));
     }
 }
 

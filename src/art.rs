@@ -54,9 +54,7 @@ impl Pixels {
 }
 
 fn hash(x: usize, y: usize, seed: u32) -> u32 {
-    let mut h = (x as u32).wrapping_mul(374_761_393)
-        ^ (y as u32).wrapping_mul(668_265_263)
-        ^ seed.wrapping_mul(2_246_822_519);
+    let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263) ^ seed.wrapping_mul(2_246_822_519);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     h ^ (h >> 16)
 }
@@ -65,19 +63,8 @@ fn pick(x: usize, y: usize, seed: u32, colors: &[Rgba]) -> Rgba {
     colors[(hash(x, y, seed) as usize) % colors.len()]
 }
 
-const GREENS: [Rgba; 4] = [
-    [95, 159, 53, 255],
-    [79, 138, 44, 255],
-    [110, 176, 66, 255],
-    [88, 150, 49, 255],
-];
-const DIRT: [Rgba; 5] = [
-    [134, 96, 67, 255],
-    [112, 80, 55, 255],
-    [150, 110, 77, 255],
-    [121, 87, 60, 255],
-    [98, 70, 49, 255],
-];
+const GREENS: [Rgba; 4] = [[95, 159, 53, 255], [79, 138, 44, 255], [110, 176, 66, 255], [88, 150, 49, 255]];
+const DIRT: [Rgba; 5] = [[134, 96, 67, 255], [112, 80, 55, 255], [150, 110, 77, 255], [121, 87, 60, 255], [98, 70, 49, 255]];
 
 pub fn grass_top() -> Pixels {
     let mut p = Pixels::new(16, 16);
@@ -130,9 +117,7 @@ pub fn iso_block(size: usize) -> Pixels {
         let bb = (u.0 * dy - u.1 * dx) / det;
         ((0.0..1.0).contains(&a) && (0.0..1.0).contains(&bb)).then_some((a, bb))
     };
-    let shade = |c: Rgba, f: f32| -> Rgba {
-        [(c[0] as f32 * f) as u8, (c[1] as f32 * f) as u8, (c[2] as f32 * f) as u8, 255]
-    };
+    let shade = |c: Rgba, f: f32| -> Rgba { [(c[0] as f32 * f) as u8, (c[1] as f32 * f) as u8, (c[2] as f32 * f) as u8, 255] };
     for py in 0..size {
         for px in 0..size {
             let p = (px as f32 + 0.5, py as f32 + 0.5);
@@ -212,14 +197,7 @@ fn tint(c: Rgba, f: f32) -> Rgba {
 /// A bevelled block texture with a little noise, coloured from the block id.
 pub fn block_placeholder(id: &str) -> Pixels {
     let seed = id.bytes().fold(7u32, |h, b| h.wrapping_mul(33).wrapping_add(b as u32));
-    let bases: [Rgba; 6] = [
-        [190, 50, 60, 255],
-        [60, 120, 200, 255],
-        [70, 170, 110, 255],
-        [210, 170, 70, 255],
-        [140, 110, 190, 255],
-        [150, 150, 155, 255],
-    ];
+    let bases: [Rgba; 6] = [[190, 50, 60, 255], [60, 120, 200, 255], [70, 170, 110, 255], [210, 170, 70, 255], [140, 110, 190, 255], [150, 150, 155, 255]];
     let base = bases[(seed as usize) % bases.len()];
     let mut p = Pixels::new(16, 16);
     for y in 0..16 {
@@ -300,11 +278,7 @@ pub fn pickaxe_icon() -> Pixels {
             ".ww.............",
             "ww..............",
         ],
-        &[
-            ('c', [40, 150, 160, 255]),
-            ('C', [90, 220, 220, 255]),
-            ('w', [150, 105, 60, 255]),
-        ],
+        &[('c', [40, 150, 160, 255]), ('C', [90, 220, 220, 255]), ('w', [150, 105, 60, 255])],
     )
 }
 
@@ -324,12 +298,7 @@ pub fn chest_icon() -> Pixels {
             "DBBBBBBBBBBBBBBD",
             ".DDDDDDDDDDDDDD.",
         ],
-        &[
-            ('D', [70, 45, 22, 255]),
-            ('B', [160, 110, 50, 255]),
-            ('b', [128, 86, 38, 255]),
-            ('Y', [230, 200, 80, 255]),
-        ],
+        &[('D', [70, 45, 22, 255]), ('B', [160, 110, 50, 255]), ('b', [128, 86, 38, 255]), ('Y', [230, 200, 80, 255])],
     )
 }
 

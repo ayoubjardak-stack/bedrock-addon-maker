@@ -26,23 +26,163 @@ const fn c(r: u8, g: u8, b: u8) -> Rgba {
 }
 
 pub const TOOL_TIERS: [Tier; 7] = [
-    Tier { key: "wood", name: "Wooden", colors: [c(150, 108, 58), c(188, 146, 90), c(96, 66, 32)], uses: 59, speed: 2.0, bonus: 0, armor: [0; 4], repair: "minecraft:oak_planks", enchant: 15 },
-    Tier { key: "stone", name: "Stone", colors: [c(128, 128, 128), c(170, 170, 170), c(78, 78, 78)], uses: 131, speed: 4.0, bonus: 1, armor: [0; 4], repair: "minecraft:cobblestone", enchant: 5 },
-    Tier { key: "iron", name: "Iron", colors: [c(200, 200, 200), c(240, 240, 240), c(130, 130, 130)], uses: 250, speed: 6.0, bonus: 2, armor: [0; 4], repair: "minecraft:iron_ingot", enchant: 14 },
-    Tier { key: "gold", name: "Golden", colors: [c(240, 200, 50), c(255, 242, 140), c(170, 120, 20)], uses: 32, speed: 12.0, bonus: 0, armor: [0; 4], repair: "minecraft:gold_ingot", enchant: 22 },
-    Tier { key: "diamond", name: "Diamond", colors: [c(70, 220, 210), c(170, 255, 245), c(20, 130, 130)], uses: 1561, speed: 8.0, bonus: 3, armor: [0; 4], repair: "minecraft:diamond", enchant: 10 },
-    Tier { key: "netherite", name: "Netherite", colors: [c(80, 70, 76), c(124, 112, 118), c(42, 36, 40)], uses: 2031, speed: 9.0, bonus: 4, armor: [0; 4], repair: "minecraft:netherite_ingot", enchant: 15 },
-    Tier { key: "custom", name: "Ruby", colors: [c(214, 48, 49), c(255, 118, 117), c(120, 20, 24)], uses: 1000, speed: 8.0, bonus: 3, armor: [0; 4], repair: "", enchant: 12 },
+    Tier {
+        key: "wood",
+        name: "Wooden",
+        colors: [c(150, 108, 58), c(188, 146, 90), c(96, 66, 32)],
+        uses: 59,
+        speed: 2.0,
+        bonus: 0,
+        armor: [0; 4],
+        repair: "minecraft:oak_planks",
+        enchant: 15,
+    },
+    Tier {
+        key: "stone",
+        name: "Stone",
+        colors: [c(128, 128, 128), c(170, 170, 170), c(78, 78, 78)],
+        uses: 131,
+        speed: 4.0,
+        bonus: 1,
+        armor: [0; 4],
+        repair: "minecraft:cobblestone",
+        enchant: 5,
+    },
+    Tier {
+        key: "iron",
+        name: "Iron",
+        colors: [c(200, 200, 200), c(240, 240, 240), c(130, 130, 130)],
+        uses: 250,
+        speed: 6.0,
+        bonus: 2,
+        armor: [0; 4],
+        repair: "minecraft:iron_ingot",
+        enchant: 14,
+    },
+    Tier {
+        key: "gold",
+        name: "Golden",
+        colors: [c(240, 200, 50), c(255, 242, 140), c(170, 120, 20)],
+        uses: 32,
+        speed: 12.0,
+        bonus: 0,
+        armor: [0; 4],
+        repair: "minecraft:gold_ingot",
+        enchant: 22,
+    },
+    Tier {
+        key: "diamond",
+        name: "Diamond",
+        colors: [c(70, 220, 210), c(170, 255, 245), c(20, 130, 130)],
+        uses: 1561,
+        speed: 8.0,
+        bonus: 3,
+        armor: [0; 4],
+        repair: "minecraft:diamond",
+        enchant: 10,
+    },
+    Tier {
+        key: "netherite",
+        name: "Netherite",
+        colors: [c(80, 70, 76), c(124, 112, 118), c(42, 36, 40)],
+        uses: 2031,
+        speed: 9.0,
+        bonus: 4,
+        armor: [0; 4],
+        repair: "minecraft:netherite_ingot",
+        enchant: 15,
+    },
+    Tier {
+        key: "custom",
+        name: "Ruby",
+        colors: [c(214, 48, 49), c(255, 118, 117), c(120, 20, 24)],
+        uses: 1000,
+        speed: 8.0,
+        bonus: 3,
+        armor: [0; 4],
+        repair: "",
+        enchant: 12,
+    },
 ];
 
 pub const ARMOR_TIERS: [Tier; 7] = [
-    Tier { key: "leather", name: "Leather", colors: [c(160, 101, 64), c(198, 140, 98), c(100, 60, 34)], uses: 5, speed: 0.0, bonus: 0, armor: [1, 3, 2, 1], repair: "minecraft:leather", enchant: 15 },
-    Tier { key: "chain", name: "Chainmail", colors: [c(150, 150, 160), c(200, 200, 210), c(80, 80, 90)], uses: 15, speed: 0.0, bonus: 0, armor: [2, 5, 4, 1], repair: "minecraft:iron_ingot", enchant: 12 },
-    Tier { key: "iron", name: "Iron", colors: [c(200, 200, 200), c(240, 240, 240), c(130, 130, 130)], uses: 15, speed: 0.0, bonus: 0, armor: [2, 6, 5, 2], repair: "minecraft:iron_ingot", enchant: 9 },
-    Tier { key: "gold", name: "Golden", colors: [c(240, 200, 50), c(255, 242, 140), c(170, 120, 20)], uses: 7, speed: 0.0, bonus: 0, armor: [2, 5, 3, 1], repair: "minecraft:gold_ingot", enchant: 25 },
-    Tier { key: "diamond", name: "Diamond", colors: [c(70, 220, 210), c(170, 255, 245), c(20, 130, 130)], uses: 33, speed: 0.0, bonus: 0, armor: [3, 8, 6, 3], repair: "minecraft:diamond", enchant: 10 },
-    Tier { key: "netherite", name: "Netherite", colors: [c(80, 70, 76), c(124, 112, 118), c(42, 36, 40)], uses: 37, speed: 0.0, bonus: 0, armor: [3, 8, 6, 3], repair: "minecraft:netherite_ingot", enchant: 15 },
-    Tier { key: "custom", name: "Ruby", colors: [c(214, 48, 49), c(255, 118, 117), c(120, 20, 24)], uses: 30, speed: 0.0, bonus: 0, armor: [3, 7, 6, 3], repair: "", enchant: 12 },
+    Tier {
+        key: "leather",
+        name: "Leather",
+        colors: [c(160, 101, 64), c(198, 140, 98), c(100, 60, 34)],
+        uses: 5,
+        speed: 0.0,
+        bonus: 0,
+        armor: [1, 3, 2, 1],
+        repair: "minecraft:leather",
+        enchant: 15,
+    },
+    Tier {
+        key: "chain",
+        name: "Chainmail",
+        colors: [c(150, 150, 160), c(200, 200, 210), c(80, 80, 90)],
+        uses: 15,
+        speed: 0.0,
+        bonus: 0,
+        armor: [2, 5, 4, 1],
+        repair: "minecraft:iron_ingot",
+        enchant: 12,
+    },
+    Tier {
+        key: "iron",
+        name: "Iron",
+        colors: [c(200, 200, 200), c(240, 240, 240), c(130, 130, 130)],
+        uses: 15,
+        speed: 0.0,
+        bonus: 0,
+        armor: [2, 6, 5, 2],
+        repair: "minecraft:iron_ingot",
+        enchant: 9,
+    },
+    Tier {
+        key: "gold",
+        name: "Golden",
+        colors: [c(240, 200, 50), c(255, 242, 140), c(170, 120, 20)],
+        uses: 7,
+        speed: 0.0,
+        bonus: 0,
+        armor: [2, 5, 3, 1],
+        repair: "minecraft:gold_ingot",
+        enchant: 25,
+    },
+    Tier {
+        key: "diamond",
+        name: "Diamond",
+        colors: [c(70, 220, 210), c(170, 255, 245), c(20, 130, 130)],
+        uses: 33,
+        speed: 0.0,
+        bonus: 0,
+        armor: [3, 8, 6, 3],
+        repair: "minecraft:diamond",
+        enchant: 10,
+    },
+    Tier {
+        key: "netherite",
+        name: "Netherite",
+        colors: [c(80, 70, 76), c(124, 112, 118), c(42, 36, 40)],
+        uses: 37,
+        speed: 0.0,
+        bonus: 0,
+        armor: [3, 8, 6, 3],
+        repair: "minecraft:netherite_ingot",
+        enchant: 15,
+    },
+    Tier {
+        key: "custom",
+        name: "Ruby",
+        colors: [c(214, 48, 49), c(255, 118, 117), c(120, 20, 24)],
+        uses: 30,
+        speed: 0.0,
+        bonus: 0,
+        armor: [3, 7, 6, 3],
+        repair: "",
+        enchant: 12,
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1140,18 +1280,35 @@ pub fn library() -> Vec<(String, Pixels)> {
     let mut out = vec![];
     let material_maps = ["ingot", "nugget", "gem", "dust", "orb", "coin", "ring", "key"];
     let tool_maps = ["sword", "pickaxe", "axe", "shovel", "hoe", "dagger", "spear", "paxel", "helmet", "chestplate", "leggings", "boots"];
-    let names: Vec<(&str, [Rgba; 3])> = TOOL_TIERS
-        .iter()
-        .filter(|t| t.key != "custom")
-        .map(|t| (t.name, t.colors))
-        .chain(LIBRARY_COLORS.iter().map(|(n, c)| (*n, *c)))
-        .collect();
+    let names: Vec<(&str, [Rgba; 3])> =
+        TOOL_TIERS.iter().filter(|t| t.key != "custom").map(|t| (t.name, t.colors)).chain(LIBRARY_COLORS.iter().map(|(n, c)| (*n, *c))).collect();
     for (n, col) in &names {
         for k in material_maps.iter().chain(tool_maps.iter()) {
             out.push((format!("{n} {k}"), draw(k, *col)));
         }
     }
-    let fixed = ["mace", "trident", "shears", "bow", "crossbow", "throwable", "egg", "pearl", "xp_bottle", "wind_charge", "food", "golden_food", "meal", "drink", "fuel", "stick", "wand", "bread", "carrot", "steak"];
+    let fixed = [
+        "mace",
+        "trident",
+        "shears",
+        "bow",
+        "crossbow",
+        "throwable",
+        "egg",
+        "pearl",
+        "xp_bottle",
+        "wind_charge",
+        "food",
+        "golden_food",
+        "meal",
+        "drink",
+        "fuel",
+        "stick",
+        "wand",
+        "bread",
+        "carrot",
+        "steak",
+    ];
     for k in fixed {
         let it = ItemDef { template: k.into(), id: k.into(), ..Default::default() };
         out.push((k.replace('_', " "), icon(&it)));
@@ -1167,7 +1324,13 @@ pub fn armor_layer(item: &ItemDef) -> Pixels {
         for y in y0..y0 + h {
             for x in x0..x0 + w {
                 let edge = x == x0 || y == y0 || x == x0 + w - 1 || y == y0 + h - 1;
-                let shade = if edge { d } else if (x + y) % 7 == 0 { l } else { m };
+                let shade = if edge {
+                    d
+                } else if (x + y) % 7 == 0 {
+                    l
+                } else {
+                    m
+                };
                 p.set(x, y, shade);
             }
         }
@@ -1305,7 +1468,6 @@ mod library_tests {
         }
     }
 }
-
 
 /// A drawn picture for a Minecraft item id, used when the game's own textures aren't on this PC.
 /// Ids the app has no drawing for get the plain placeholder.

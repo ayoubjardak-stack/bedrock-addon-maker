@@ -80,7 +80,13 @@ pub fn catalog() -> Vec<Category> {
     vec![
         Category { name: "Combat", entries: from_templates("Weapons") },
         Category { name: "Tools", entries: from_templates("Tools") },
-        Category { name: "Ranged", entries: vec![e("Bow", "Shoots arrows. Hold to draw for more power.", Item("bow")), e("Crossbow", "Loads an arrow while you hold it, then shoots.", Item("crossbow"))] },
+        Category {
+            name: "Ranged",
+            entries: vec![
+                e("Bow", "Shoots arrows. Hold to draw for more power.", Item("bow")),
+                e("Crossbow", "Loads an arrow while you hold it, then shoots.", Item("crossbow")),
+            ],
+        },
         Category {
             name: "Throwables",
             entries: vec![
@@ -129,10 +135,7 @@ pub fn catalog() -> Vec<Category> {
         },
         Category {
             name: "Functional block",
-            entries: vec![
-                e("Ore", "Drops an item when mined, like diamond ore.", Block("ore")),
-                e("Light block", "Glows like glowstone.", Block("glowing")),
-            ],
+            entries: vec![e("Ore", "Drops an item when mined, like diamond ore.", Block("ore")), e("Light block", "Glows like glowstone.", Block("glowing"))],
         },
         Category {
             name: "Custom mobs",
@@ -152,13 +155,7 @@ pub fn catalog() -> Vec<Category> {
         },
         Category { name: "Function", entries: vec![e("Tick function", "Commands that run every game tick.", Tick)] },
         Category { name: "Scripts", entries: vec![e("Scripts", "Turn on the Script API and write JavaScript.", Scripts)] },
-        Category {
-            name: "3D Models",
-            entries: crate::model_templates::PRESETS
-                .iter()
-                .map(|p| e(p.name, p.about, Model(p.key)))
-                .collect(),
-        },
+        Category { name: "3D Models", entries: crate::model_templates::PRESETS.iter().map(|p| e(p.name, p.about, Model(p.key))).collect() },
     ]
 }
 
@@ -616,7 +613,9 @@ pub fn game_names(make: &Make, tier: &str) -> Vec<String> {
             "meal" => list(&["mushroom_stew"]),
             "drink" => list(&["potion_bottle_drinkable", "potion"]),
             "fuel" => list(&["coal"]),
-            "helmet" | "chestplate" | "leggings" | "boots" => armor_tier(if tier.is_empty() { "iron" } else { tier }).iter().map(|t| format!("{t}_{k}")).collect(),
+            "helmet" | "chestplate" | "leggings" | "boots" => {
+                armor_tier(if tier.is_empty() { "iron" } else { tier }).iter().map(|t| format!("{t}_{k}")).collect()
+            }
             _ => vec![],
         },
         Make::ArmorPiece(k, t) => armor_tier(t).iter().map(|m| format!("{m}_{k}")).collect(),
@@ -741,8 +740,7 @@ pub fn picture(make: &Make, tier: &str) -> Pic {
         Make::Model(key) => Pic::Flat(crate::model_templates::preview_icon(key)),
         Make::UserModel(path) => {
             let texture = path.with_extension("png");
-            let pic = std::fs::read(texture).ok().and_then(|b| Pixels::from_png(&b))
-                .unwrap_or_else(|| crate::model_templates::preview_icon("robot"));
+            let pic = std::fs::read(texture).ok().and_then(|b| Pixels::from_png(&b)).unwrap_or_else(|| crate::model_templates::preview_icon("robot"));
             Pic::Flat(pic)
         }
     }

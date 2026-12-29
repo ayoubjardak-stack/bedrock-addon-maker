@@ -13,23 +13,136 @@ use serde_json::Value;
 /// Minecraft items offered in the item pickers.
 const VANILLA: &[&str] = &[
     // Materials
-    "stick", "diamond", "emerald", "iron_ingot", "gold_ingot", "copper_ingot", "netherite_ingot", "netherite_scrap", "iron_nugget", "gold_nugget",
-    "coal", "charcoal", "redstone", "lapis_lazuli", "quartz", "amethyst_shard", "glowstone_dust", "gunpowder", "flint", "clay_ball", "brick",
-    "string", "leather", "feather", "bone", "bone_meal", "rotten_flesh", "spider_eye", "slime_ball", "ender_pearl", "ender_eye", "blaze_rod",
-    "blaze_powder", "breeze_rod", "ghast_tear", "magma_cream", "nether_star", "prismarine_shard", "prismarine_crystals", "phantom_membrane",
-    "shulker_shell", "heart_of_the_sea", "nautilus_shell", "echo_shard", "honeycomb", "ink_sac", "glow_ink_sac", "paper", "book", "sugar",
-    "wheat", "egg", "experience_bottle", "totem_of_undying", "heavy_core", "wind_charge",
+    "stick",
+    "diamond",
+    "emerald",
+    "iron_ingot",
+    "gold_ingot",
+    "copper_ingot",
+    "netherite_ingot",
+    "netherite_scrap",
+    "iron_nugget",
+    "gold_nugget",
+    "coal",
+    "charcoal",
+    "redstone",
+    "lapis_lazuli",
+    "quartz",
+    "amethyst_shard",
+    "glowstone_dust",
+    "gunpowder",
+    "flint",
+    "clay_ball",
+    "brick",
+    "string",
+    "leather",
+    "feather",
+    "bone",
+    "bone_meal",
+    "rotten_flesh",
+    "spider_eye",
+    "slime_ball",
+    "ender_pearl",
+    "ender_eye",
+    "blaze_rod",
+    "blaze_powder",
+    "breeze_rod",
+    "ghast_tear",
+    "magma_cream",
+    "nether_star",
+    "prismarine_shard",
+    "prismarine_crystals",
+    "phantom_membrane",
+    "shulker_shell",
+    "heart_of_the_sea",
+    "nautilus_shell",
+    "echo_shard",
+    "honeycomb",
+    "ink_sac",
+    "glow_ink_sac",
+    "paper",
+    "book",
+    "sugar",
+    "wheat",
+    "egg",
+    "experience_bottle",
+    "totem_of_undying",
+    "heavy_core",
+    "wind_charge",
     // Food
-    "apple", "golden_apple", "bread", "carrot", "golden_carrot", "potato", "baked_potato", "beef", "cooked_beef", "porkchop", "cooked_porkchop",
-    "chicken", "cooked_chicken", "cod", "cooked_cod", "melon_slice", "sweet_berries", "cookie", "pumpkin_pie", "honey_bottle",
+    "apple",
+    "golden_apple",
+    "bread",
+    "carrot",
+    "golden_carrot",
+    "potato",
+    "baked_potato",
+    "beef",
+    "cooked_beef",
+    "porkchop",
+    "cooked_porkchop",
+    "chicken",
+    "cooked_chicken",
+    "cod",
+    "cooked_cod",
+    "melon_slice",
+    "sweet_berries",
+    "cookie",
+    "pumpkin_pie",
+    "honey_bottle",
     // Tools and containers
-    "bowl", "glass_bottle", "bucket", "water_bucket", "arrow", "bow", "crossbow", "trident", "mace", "shears", "flint_and_steel", "snowball",
-    "fishing_rod", "compass", "clock", "saddle", "lead", "name_tag",
-    "wooden_sword", "stone_sword", "iron_sword", "golden_sword", "diamond_sword", "netherite_sword",
-    "iron_pickaxe", "diamond_pickaxe", "netherite_pickaxe", "iron_helmet", "diamond_helmet", "diamond_chestplate",
+    "bowl",
+    "glass_bottle",
+    "bucket",
+    "water_bucket",
+    "arrow",
+    "bow",
+    "crossbow",
+    "trident",
+    "mace",
+    "shears",
+    "flint_and_steel",
+    "snowball",
+    "fishing_rod",
+    "compass",
+    "clock",
+    "saddle",
+    "lead",
+    "name_tag",
+    "wooden_sword",
+    "stone_sword",
+    "iron_sword",
+    "golden_sword",
+    "diamond_sword",
+    "netherite_sword",
+    "iron_pickaxe",
+    "diamond_pickaxe",
+    "netherite_pickaxe",
+    "iron_helmet",
+    "diamond_helmet",
+    "diamond_chestplate",
     // Blocks
-    "oak_log", "oak_planks", "cobblestone", "stone", "glass", "sand", "gravel", "obsidian", "iron_block", "gold_block", "diamond_block",
-    "emerald_block", "redstone_block", "tnt", "torch", "crafting_table", "furnace", "chest", "wool", "ice", "oak_leaves",
+    "oak_log",
+    "oak_planks",
+    "cobblestone",
+    "stone",
+    "glass",
+    "sand",
+    "gravel",
+    "obsidian",
+    "iron_block",
+    "gold_block",
+    "diamond_block",
+    "emerald_block",
+    "redstone_block",
+    "tnt",
+    "torch",
+    "crafting_table",
+    "furnace",
+    "chest",
+    "wool",
+    "ice",
+    "oak_leaves",
 ];
 
 pub enum EditorAction {
@@ -231,7 +344,11 @@ impl PartEditor {
                     let guides = if is_quad { quadruped_guides() } else { vec![] };
                     let has_library = matches!(self.draft, PartDef::Item(_) | PartDef::Block(_)) && self.painters[self.right_tab].0 != "Worn";
                     ui.horizontal_wrapped(|ui| {
-                        if has_library && button(ui, if self.library_open { Look::Filled } else { Look::Outline }, Some(Icon::Grid), "Library", 0.0, 32.0).on_hover_text("Start from one of the drawn textures").clicked() {
+                        if has_library
+                            && button(ui, if self.library_open { Look::Filled } else { Look::Outline }, Some(Icon::Grid), "Library", 0.0, 32.0)
+                                .on_hover_text("Start from one of the drawn textures")
+                                .clicked()
+                        {
                             self.library_open = !self.library_open;
                         }
                         if button(ui, Look::Ghost, Some(Icon::Import), "Import png", 0.0, 32.0).clicked() {
@@ -307,11 +424,14 @@ impl PartEditor {
                         self.json_file = 0;
                     }
                     if files.len() > 1 {
-                        egui::ComboBox::from_id_salt("json_file").selected_text(&files[self.json_file].0).width(ui.available_width() - 10.0).show_ui(ui, |ui| {
-                            for (i, (name, _)) in files.iter().enumerate() {
-                                ui.selectable_value(&mut self.json_file, i, name);
-                            }
-                        });
+                        egui::ComboBox::from_id_salt("json_file").selected_text(&files[self.json_file].0).width(ui.available_width() - 10.0).show_ui(
+                            ui,
+                            |ui| {
+                                for (i, (name, _)) in files.iter().enumerate() {
+                                    ui.selectable_value(&mut self.json_file, i, name);
+                                }
+                            },
+                        );
                     } else {
                         ui.label(RichText::new(&files[0].0).font(FontId::monospace(12.5)).color(MUTED));
                     }
@@ -587,15 +707,21 @@ impl PartEditor {
         let mut on = !x.hit_effect.is_empty();
         if card(ui, "Effects", "Gives an effect to the mob or player you hit. Uses a script.", Some(&mut on), |ui| {
             card_row(ui, "Effect", |ui| choice(ui, "hit_eff", &mut x.hit_effect, &content::EFFECTS));
-            card_row(ui, "Seconds", |ui| { stepper(ui, &mut x.hit_seconds, 1.0, 1.0, 600.0); });
-            card_row(ui, "Level", |ui| { stepper(ui, &mut x.hit_level, 1.0, 1.0, 10.0); });
+            card_row(ui, "Seconds", |ui| {
+                stepper(ui, &mut x.hit_seconds, 1.0, 1.0, 600.0);
+            });
+            card_row(ui, "Level", |ui| {
+                stepper(ui, &mut x.hit_level, 1.0, 1.0, 10.0);
+            });
         }) {
             x.hit_effect = if on { "poison".into() } else { String::new() };
         }
 
         let mut on = x.durability > 0;
         if card(ui, "Durability", "How many uses before it breaks.", Some(&mut on), |ui| {
-            card_row(ui, "Durability", |ui| { stepper(ui, &mut x.durability, 10.0, 1.0, 10000.0); });
+            card_row(ui, "Durability", |ui| {
+                stepper(ui, &mut x.durability, 10.0, 1.0, 10000.0);
+            });
         }) {
             x.durability = if on { 250 } else { 0 };
         }
@@ -605,12 +731,41 @@ impl PartEditor {
         let mut on = !x.tool.is_empty();
         if card(ui, "Tool", "Mines some blocks faster.", Some(&mut on), |ui| {
             card_row(ui, "Mines", |ui| {
-                choice(ui, "tool", &mut x.tool, &[("pickaxe", "Stone and ores (pickaxe)"), ("axe", "Wood (axe)"), ("shovel", "Dirt and sand (shovel)"), ("hoe", "Crops and leaves (hoe)"), ("paxel", "Pickaxe, axe and shovel"), ("sword", "Webs (sword)"), ("shears", "Webs, leaves, wool (shears)")]);
+                choice(
+                    ui,
+                    "tool",
+                    &mut x.tool,
+                    &[
+                        ("pickaxe", "Stone and ores (pickaxe)"),
+                        ("axe", "Wood (axe)"),
+                        ("shovel", "Dirt and sand (shovel)"),
+                        ("hoe", "Crops and leaves (hoe)"),
+                        ("paxel", "Pickaxe, axe and shovel"),
+                        ("sword", "Webs (sword)"),
+                        ("shears", "Webs, leaves, wool (shears)"),
+                    ],
+                );
             });
             if x.tool != "sword" && x.tool != "shears" {
-                card_row(ui, "Mining speed", |ui| { stepper(ui, &mut x.dig_speed, 0.5, 1.0, 50.0); });
+                card_row(ui, "Mining speed", |ui| {
+                    stepper(ui, &mut x.dig_speed, 0.5, 1.0, 50.0);
+                });
                 card_row(ui, "Mining tier", |ui| {
-                    choice(ui, "tier", &mut x.tier, &[("", "None"), ("wood", "Wood"), ("stone", "Stone"), ("iron", "Iron"), ("gold", "Gold"), ("diamond", "Diamond"), ("netherite", "Netherite"), ("custom", "Netherite (custom material)")]);
+                    choice(
+                        ui,
+                        "tier",
+                        &mut x.tier,
+                        &[
+                            ("", "None"),
+                            ("wood", "Wood"),
+                            ("stone", "Stone"),
+                            ("iron", "Iron"),
+                            ("gold", "Gold"),
+                            ("diamond", "Diamond"),
+                            ("netherite", "Netherite"),
+                            ("custom", "Netherite (custom material)"),
+                        ],
+                    );
                 });
             }
         }) {
@@ -620,8 +775,12 @@ impl PartEditor {
         let mut on = !x.use_effect.is_empty();
         if card(ui, "On use", "Gives you an effect when you use the item. Uses a script.", Some(&mut on), |ui| {
             card_row(ui, "Effect", |ui| choice(ui, "use_eff", &mut x.use_effect, &content::EFFECTS));
-            card_row(ui, "Seconds", |ui| { stepper(ui, &mut x.use_seconds, 1.0, 1.0, 600.0); });
-            card_row(ui, "Level", |ui| { stepper(ui, &mut x.use_level, 1.0, 1.0, 10.0); });
+            card_row(ui, "Seconds", |ui| {
+                stepper(ui, &mut x.use_seconds, 1.0, 1.0, 600.0);
+            });
+            card_row(ui, "Level", |ui| {
+                stepper(ui, &mut x.use_level, 1.0, 1.0, 10.0);
+            });
         }) {
             x.use_effect = if on { "speed".into() } else { String::new() };
         }
@@ -635,7 +794,9 @@ impl PartEditor {
 
         let mut on = !x.ability.is_empty();
         if card(ui, "Special attack", "A mace smash or a spear lunge. Uses a script.", Some(&mut on), |ui| {
-            card_row(ui, "Attack", |ui| choice(ui, "ability", &mut x.ability, &[("smash", "Smash when falling (mace)"), ("lunge", "Lunge forward when used (spear)")]));
+            card_row(ui, "Attack", |ui| {
+                choice(ui, "ability", &mut x.ability, &[("smash", "Smash when falling (mace)"), ("lunge", "Lunge forward when used (spear)")])
+            });
         }) {
             x.ability = if on { "smash".into() } else { String::new() };
         }
@@ -658,7 +819,9 @@ impl PartEditor {
 
         let mut on = x.cooldown > 0.0;
         if card(ui, "Cooldown", "Seconds before it can be used again.", Some(&mut on), |ui| {
-            card_row(ui, "Cooldown", |ui| { stepper(ui, &mut x.cooldown, 0.1, 0.1, 60.0); });
+            card_row(ui, "Cooldown", |ui| {
+                stepper(ui, &mut x.cooldown, 0.1, 0.1, 60.0);
+            });
         }) {
             x.cooldown = if on { 0.5 } else { 0.0 };
         }
@@ -671,7 +834,9 @@ impl PartEditor {
 
         let mut on = x.damage > 0;
         if card(ui, "Damage", "Attack damage.", Some(&mut on), |ui| {
-            card_row(ui, "Damage", |ui| { stepper(ui, &mut x.damage, 1.0, 1.0, 200.0); });
+            card_row(ui, "Damage", |ui| {
+                stepper(ui, &mut x.damage, 1.0, 1.0, 200.0);
+            });
         }) {
             x.damage = if on { 4 } else { 0 };
         }
@@ -679,9 +844,31 @@ impl PartEditor {
         let mut on = !x.enchant_slot.is_empty();
         if card(ui, "Enchantable", "Which enchantments it takes, and how good they are.", Some(&mut on), |ui| {
             card_row(ui, "Slot", |ui| {
-                choice(ui, "ench", &mut x.enchant_slot, &[("sword", "Sword"), ("axe", "Axe"), ("pickaxe", "Pickaxe"), ("shovel", "Shovel"), ("hoe", "Hoe"), ("bow", "Bow"), ("crossbow", "Crossbow"), ("shears", "Shears"), ("fishing_rod", "Fishing rod"), ("armor_head", "Helmet"), ("armor_torso", "Chestplate"), ("armor_legs", "Leggings"), ("armor_feet", "Boots"), ("all", "All")]);
+                choice(
+                    ui,
+                    "ench",
+                    &mut x.enchant_slot,
+                    &[
+                        ("sword", "Sword"),
+                        ("axe", "Axe"),
+                        ("pickaxe", "Pickaxe"),
+                        ("shovel", "Shovel"),
+                        ("hoe", "Hoe"),
+                        ("bow", "Bow"),
+                        ("crossbow", "Crossbow"),
+                        ("shears", "Shears"),
+                        ("fishing_rod", "Fishing rod"),
+                        ("armor_head", "Helmet"),
+                        ("armor_torso", "Chestplate"),
+                        ("armor_legs", "Leggings"),
+                        ("armor_feet", "Boots"),
+                        ("all", "All"),
+                    ],
+                );
             });
-            card_row(ui, "Value", |ui| { stepper(ui, &mut x.enchant_value, 1.0, 1.0, 50.0); });
+            card_row(ui, "Value", |ui| {
+                stepper(ui, &mut x.enchant_value, 1.0, 1.0, 50.0);
+            });
         }) {
             x.enchant_slot = if on { "sword".into() } else { String::new() };
         }
@@ -689,7 +876,9 @@ impl PartEditor {
         let mut on = !x.armor_slot.is_empty();
         if card(ui, "Armor", "Worn as armor. The Worn texture on the right is how it looks on the player.", Some(&mut on), |ui| {
             card_row(ui, "Worn on", |ui| choice(ui, "armor", &mut x.armor_slot, &[("head", "Head"), ("chest", "Body"), ("legs", "Legs"), ("feet", "Feet")]));
-            card_row(ui, "Armor points", |ui| { stepper(ui, &mut x.protection, 1.0, 0.0, 20.0); });
+            card_row(ui, "Armor points", |ui| {
+                stepper(ui, &mut x.protection, 1.0, 0.0, 20.0);
+            });
         }) {
             if on {
                 x.armor_slot = "chest".into();
@@ -710,23 +899,44 @@ impl PartEditor {
         let mut on = !x.throws.is_empty();
         if card(ui, "Throwable", "Thrown when used, like a snowball.", Some(&mut on), |ui| {
             card_row(ui, "Throws", |ui| {
-                choice(ui, "throws", &mut x.throws, &[("minecraft:snowball", "Snowball"), ("minecraft:egg", "Egg"), ("minecraft:ender_pearl", "Ender pearl"), ("minecraft:xp_bottle", "Bottle o' enchanting"), ("minecraft:wind_charge_projectile", "Wind charge")]);
+                choice(
+                    ui,
+                    "throws",
+                    &mut x.throws,
+                    &[
+                        ("minecraft:snowball", "Snowball"),
+                        ("minecraft:egg", "Egg"),
+                        ("minecraft:ender_pearl", "Ender pearl"),
+                        ("minecraft:xp_bottle", "Bottle o' enchanting"),
+                        ("minecraft:wind_charge_projectile", "Wind charge"),
+                    ],
+                );
             });
         }) {
             x.throws = if on { "minecraft:snowball".into() } else { String::new() };
         }
 
         if card(ui, "Food", "Eaten or drunk to fill hunger.", Some(&mut x.food), |ui| {
-            card_row(ui, "Drunk, not eaten", |ui| { switch(ui, &mut x.drink); });
-            card_row(ui, "Hunger points", |ui| { stepper(ui, &mut x.nutrition, 1.0, 0.0, 20.0); });
-            card_row(ui, "Saturation", |ui| { stepper(ui, &mut x.saturation, 0.1, 0.0, 2.0); });
-            card_row(ui, "Eat when full", |ui| { switch(ui, &mut x.can_always_eat); });
+            card_row(ui, "Drunk, not eaten", |ui| {
+                switch(ui, &mut x.drink);
+            });
+            card_row(ui, "Hunger points", |ui| {
+                stepper(ui, &mut x.nutrition, 1.0, 0.0, 20.0);
+            });
+            card_row(ui, "Saturation", |ui| {
+                stepper(ui, &mut x.saturation, 0.1, 0.0, 2.0);
+            });
+            card_row(ui, "Eat when full", |ui| {
+                switch(ui, &mut x.can_always_eat);
+            });
             card_row(ui, "Leaves behind", |ui| item_field(ui, "leaves", &mut x.leaves_item, own));
         }) {}
 
         let mut on = x.fuel > 0.0;
         if card(ui, "Fuel", "Burns in a furnace.", Some(&mut on), |ui| {
-            card_row(ui, "Burn seconds", |ui| { stepper(ui, &mut x.fuel, 5.0, 1.0, 1000.0); });
+            card_row(ui, "Burn seconds", |ui| {
+                stepper(ui, &mut x.fuel, 5.0, 1.0, 1000.0);
+            });
         }) {
             x.fuel = if on { 80.0 } else { 0.0 };
         }
@@ -735,7 +945,14 @@ impl PartEditor {
 
         let mut on = !x.rarity.is_empty();
         if card(ui, "Rarity", "The colour of its name.", Some(&mut on), |ui| {
-            card_row(ui, "Rarity", |ui| choice(ui, "rarity", &mut x.rarity, &[("common", "Common (white)"), ("uncommon", "Uncommon (yellow)"), ("rare", "Rare (aqua)"), ("epic", "Epic (purple)")]));
+            card_row(ui, "Rarity", |ui| {
+                choice(
+                    ui,
+                    "rarity",
+                    &mut x.rarity,
+                    &[("common", "Common (white)"), ("uncommon", "Uncommon (yellow)"), ("rare", "Rare (aqua)"), ("epic", "Epic (purple)")],
+                )
+            });
         }) {
             x.rarity = if on { "rare".into() } else { String::new() };
         }
@@ -767,7 +984,9 @@ impl PartEditor {
         });
 
         if card(ui, "Crafting", "A crafting table recipe that makes this item.", Some(&mut x.craft), |ui| {
-            card_row(ui, "Count", |ui| { stepper(ui, &mut x.craft_count, 1.0, 1.0, 64.0); });
+            card_row(ui, "Count", |ui| {
+                stepper(ui, &mut x.craft_count, 1.0, 1.0, 64.0);
+            });
             ui.vertical_centered(|ui| ui.label(RichText::new("CRAFTING - RECIPE").strong().color(TEXT)));
             x.craft_grid.resize(9, String::new());
             egui::Grid::new("craft_grid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
@@ -1121,14 +1340,9 @@ pub fn replace_model_from_file(
     } else {
         None
     };
-    let target = find_geometry_path(addon, &entity.geometry)
-        .ok_or("Could not find the model file currently used by this entity.")?;
-    let mut model = crate::project::parse_json_lenient(&source_text)
-        .map_err(|e| format!("The updated model JSON is invalid: {e}"))?;
-    let geometry = model["minecraft:geometry"]
-        .as_array_mut()
-        .and_then(|items| items.first_mut())
-        .ok_or("The updated file has no Bedrock geometry.")?;
+    let target = find_geometry_path(addon, &entity.geometry).ok_or("Could not find the model file currently used by this entity.")?;
+    let mut model = crate::project::parse_json_lenient(&source_text).map_err(|e| format!("The updated model JSON is invalid: {e}"))?;
+    let geometry = model["minecraft:geometry"].as_array_mut().and_then(|items| items.first_mut()).ok_or("The updated file has no Bedrock geometry.")?;
     geometry["description"]["identifier"] = serde_json::json!(entity.geometry);
     let encoded = serde_json::to_vec_pretty(&model).map_err(|e| format!("Could not encode model JSON: {e}"))?;
 
@@ -1146,7 +1360,6 @@ pub fn replace_model_from_file(
     entity.animate = false;
     Ok((bones, size))
 }
-
 
 /// What the 3D Preview keeps between frames.
 #[derive(Clone)]
@@ -1176,11 +1389,8 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::P
     };
     let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let cache_id = egui::Id::unique(("model_preview", addon.slug.as_str(), id));
-    let mut cache: PreviewCache = ui
-        .ctx()
-        .data(|d| d.get_temp::<PreviewCache>(cache_id))
-        .filter(|c| c.path == path && c.modified == modified)
-        .unwrap_or_else(|| {
+    let mut cache: PreviewCache =
+        ui.ctx().data(|d| d.get_temp::<PreviewCache>(cache_id)).filter(|c| c.path == path && c.modified == modified).unwrap_or_else(|| {
             let model = std::fs::read_to_string(&path)
                 .map_err(|e| format!("The model file could not be read: {e}"))
                 .and_then(|t| crate::project::parse_json_lenient(&t).map_err(|e| format!("The model file isn't valid JSON: {e}")))
@@ -1240,7 +1450,8 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::P
     }
     let painter = ui.painter_at(rect);
     if let Some(t) = &cache.picture {
-        let shape = egui::epaint::RectShape::filled(rect, 12.0, Color32::WHITE).with_texture(t.id(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+        let shape = egui::epaint::RectShape::filled(rect, 12.0, Color32::WHITE)
+            .with_texture(t.id(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
         painter.add(shape);
     }
     painter.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
@@ -1397,11 +1608,7 @@ pub fn item_field(ui: &mut Ui, id: &str, value: &mut String, own: &[String]) {
 
 fn extra(ui: &mut Ui, text: &mut String, error: &mut Option<String>) {
     section(ui, "Extra components (advanced)");
-    ui.label(
-        RichText::new("Any Bedrock components as JSON. They are added last, so they can also replace one the form made.")
-            .size(12.5)
-            .color(MUTED),
-    );
+    ui.label(RichText::new("Any Bedrock components as JSON. They are added last, so they can also replace one the form made.").size(12.5).color(MUTED));
     if code_editor(ui, text, Lang::Json, true, 4) {
         *error = content::check_extra(text).err();
     }
@@ -1472,11 +1679,7 @@ impl PackEditor {
             });
             section(ui, "Scripts");
             ui.checkbox(&mut d.scripts, "Use JavaScript (Script API)");
-            ui.label(
-                RichText::new("Adds a script module to the behavior pack. You write the code in the Files view.")
-                    .size(12.5)
-                    .color(MUTED),
-            );
+            ui.label(RichText::new("Adds a script module to the behavior pack. You write the code in the Files view.").size(12.5).color(MUTED));
             if d.scripts {
                 field_row(ui, "@minecraft/server", |ui| {
                     ui.add(TextEdit::singleline(&mut d.script_version).desired_width(110.0));

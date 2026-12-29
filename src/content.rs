@@ -115,7 +115,11 @@ impl ItemDef {
         self.craft.then(|| RecipeDef {
             id: format!("{}_crafting", self.id),
             kind: RecipeKind::Shaped,
-            grid: { let mut g = self.craft_grid.clone(); g.resize(9, String::new()); g },
+            grid: {
+                let mut g = self.craft_grid.clone();
+                g.resize(9, String::new());
+                g
+            },
             result: format!("{ns}:{}", self.id),
             count: self.craft_count.max(1),
         })
@@ -318,20 +322,53 @@ fn menu_category(category: &str, group: &str) -> Value {
 
 /// Effects an item can give, as (id, name).
 pub const EFFECTS: [(&str, &str); 26] = [
-    ("speed", "Speed"), ("slowness", "Slowness"), ("haste", "Haste"), ("mining_fatigue", "Mining fatigue"),
-    ("strength", "Strength"), ("weakness", "Weakness"), ("instant_health", "Instant health"), ("instant_damage", "Instant damage"),
-    ("jump_boost", "Jump boost"), ("nausea", "Nausea"), ("regeneration", "Regeneration"), ("resistance", "Resistance"),
-    ("fire_resistance", "Fire resistance"), ("water_breathing", "Water breathing"), ("invisibility", "Invisibility"),
-    ("blindness", "Blindness"), ("night_vision", "Night vision"), ("hunger", "Hunger"), ("poison", "Poison"),
-    ("wither", "Wither"), ("health_boost", "Health boost"), ("absorption", "Absorption"), ("levitation", "Levitation"),
-    ("slow_falling", "Slow falling"), ("darkness", "Darkness"), ("wind_charged", "Wind charged"),
+    ("speed", "Speed"),
+    ("slowness", "Slowness"),
+    ("haste", "Haste"),
+    ("mining_fatigue", "Mining fatigue"),
+    ("strength", "Strength"),
+    ("weakness", "Weakness"),
+    ("instant_health", "Instant health"),
+    ("instant_damage", "Instant damage"),
+    ("jump_boost", "Jump boost"),
+    ("nausea", "Nausea"),
+    ("regeneration", "Regeneration"),
+    ("resistance", "Resistance"),
+    ("fire_resistance", "Fire resistance"),
+    ("water_breathing", "Water breathing"),
+    ("invisibility", "Invisibility"),
+    ("blindness", "Blindness"),
+    ("night_vision", "Night vision"),
+    ("hunger", "Hunger"),
+    ("poison", "Poison"),
+    ("wither", "Wither"),
+    ("health_boost", "Health boost"),
+    ("absorption", "Absorption"),
+    ("levitation", "Levitation"),
+    ("slow_falling", "Slow falling"),
+    ("darkness", "Darkness"),
+    ("wind_charged", "Wind charged"),
 ];
 
 /// Creative menu groups for items, as (id, name).
 pub const ITEM_GROUPS: [(&str, &str); 17] = [
-    ("", "None"), ("sword", "Swords"), ("axe", "Axes"), ("pickaxe", "Pickaxes"), ("shovel", "Shovels"), ("hoe", "Hoes"),
-    ("helmet", "Helmets"), ("chestplate", "Chestplates"), ("leggings", "Leggings"), ("boots", "Boots"), ("arrow", "Arrows"),
-    ("cookedFood", "Cooked food"), ("miscFood", "Other food"), ("potion", "Potions"), ("ore", "Ores"), ("record", "Music discs"), ("enchantedBook", "Enchanted books"),
+    ("", "None"),
+    ("sword", "Swords"),
+    ("axe", "Axes"),
+    ("pickaxe", "Pickaxes"),
+    ("shovel", "Shovels"),
+    ("hoe", "Hoes"),
+    ("helmet", "Helmets"),
+    ("chestplate", "Chestplates"),
+    ("leggings", "Leggings"),
+    ("boots", "Boots"),
+    ("arrow", "Arrows"),
+    ("cookedFood", "Cooked food"),
+    ("miscFood", "Other food"),
+    ("potion", "Potions"),
+    ("ore", "Ores"),
+    ("record", "Music discs"),
+    ("enchantedBook", "Enchanted books"),
 ];
 
 /// What a tool mines faster. Block tags are the ones vanilla blocks carry.
@@ -583,9 +620,8 @@ impl Default for SpawnDef {
     }
 }
 
-pub const BIOME_TAGS: [&str; 14] = [
-    "plains", "forest", "birch", "taiga", "jungle", "savanna", "desert", "mesa", "swamp", "mountains", "ice", "ocean", "beach", "the_nether",
-];
+pub const BIOME_TAGS: [&str; 14] =
+    ["plains", "forest", "birch", "taiga", "jungle", "savanna", "desert", "mesa", "swamp", "mountains", "ice", "ocean", "beach", "the_nether"];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -687,14 +723,9 @@ pub fn entity_behavior_json(ns: &str, e: &EntityDef) -> Result<Value, String> {
         c.insert("minecraft:attack".into(), json!({ "damage": e.damage.max(1) }));
         c.insert("minecraft:behavior.melee_attack".into(), json!({ "priority": 3, "speed_multiplier": 1.2, "track_target": true }));
         let targets: Vec<Value> = if e.targets.is_empty() { vec![json!("player")] } else { e.targets.iter().map(|t| json!(t)).collect() };
-        let entity_types: Vec<Value> = targets
-            .iter()
-            .map(|t| json!({ "filters": { "test": "is_family", "subject": "other", "value": t }, "max_dist": 16 }))
-            .collect();
-        c.insert(
-            "minecraft:behavior.nearest_attackable_target".into(),
-            json!({ "priority": 2, "must_see": true, "entity_types": entity_types }),
-        );
+        let entity_types: Vec<Value> =
+            targets.iter().map(|t| json!({ "filters": { "test": "is_family", "subject": "other", "value": t }, "max_dist": 16 })).collect();
+        c.insert("minecraft:behavior.nearest_attackable_target".into(), json!({ "priority": 2, "must_see": true, "entity_types": entity_types }));
         c.insert("minecraft:behavior.hurt_by_target".into(), json!({ "priority": 1 }));
     } else {
         c.insert("minecraft:behavior.panic".into(), json!({ "priority": 1, "speed_multiplier": 1.25 }));
@@ -802,10 +833,7 @@ pub fn read_geometry(text: &str) -> Result<(String, Vec<String>, [u32; 2]), Stri
         .and_then(|a| a.first())
         .ok_or("That file has no \"minecraft:geometry\". Export it from Blockbench as a Bedrock model.")?;
     let id = geo["description"]["identifier"].as_str().ok_or("The model has no identifier.")?.to_string();
-    let bones = geo["bones"]
-        .as_array()
-        .map(|b| b.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect())
-        .unwrap_or_default();
+    let bones = geo["bones"].as_array().map(|b| b.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect()).unwrap_or_default();
     let w = geo["description"]["texture_width"].as_u64().unwrap_or(64) as u32;
     let h = geo["description"]["texture_height"].as_u64().unwrap_or(64) as u32;
     Ok((id, bones, [w, h]))
@@ -988,7 +1016,8 @@ mod tests {
         assert_eq!(c["minecraft:durability"]["max_durability"], 500);
         assert_eq!(c["minecraft:damage"]["value"], 7);
         assert_eq!(c["minecraft:hand_equipped"], true);
-        let food = ItemDef { id: "ruby_apple".into(), food: true, extra: r#"{"minecraft:glint": true, "minecraft:max_stack_size": 16}"#.into(), ..Default::default() };
+        let food =
+            ItemDef { id: "ruby_apple".into(), food: true, extra: r#"{"minecraft:glint": true, "minecraft:max_stack_size": 16}"#.into(), ..Default::default() };
         let v = item_json("ayub", &food).unwrap();
         let c = &v["minecraft:item"]["components"];
         assert_eq!(c["minecraft:food"]["nutrition"], 4);
@@ -1026,7 +1055,17 @@ mod tests {
         assert_eq!(cl["minecraft:client_entity"]["description"]["geometry"]["default"], "geometry.my_dragon");
         assert!(cl["minecraft:client_entity"]["description"]["animations"].is_null());
 
-        let bl = BlockDef { id: "ruby_block".into(), display_name: "Ruby Block".into(), light: 7, top_bottom: true, drops: "item".into(), drop_item: "ayub:ruby".into(), drop_min: 2, drop_max: 4, ..Default::default() };
+        let bl = BlockDef {
+            id: "ruby_block".into(),
+            display_name: "Ruby Block".into(),
+            light: 7,
+            top_bottom: true,
+            drops: "item".into(),
+            drop_item: "ayub:ruby".into(),
+            drop_min: 2,
+            drop_max: 4,
+            ..Default::default()
+        };
         let j = block_json("ayub", &bl).unwrap();
         let c = &j["minecraft:block"]["components"];
         assert_eq!(c["minecraft:light_emission"], 7);

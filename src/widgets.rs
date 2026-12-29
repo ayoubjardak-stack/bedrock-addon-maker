@@ -1,8 +1,7 @@
 //! Look and feel: colours, painted icons, buttons and the background pattern.
 
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Mesh, Painter, Pos2, Rect,
-    Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
 };
 
 pub const BG: Color32 = Color32::from_rgb(17, 17, 17);
@@ -159,10 +158,7 @@ pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
             p.line_segment([at(0.63, 0.63), at(0.9, 0.9)], Stroke::new(2.2, color));
         }
         Icon::Filter => {
-            p.add(Shape::closed_line(
-                vec![at(0.1, 0.15), at(0.9, 0.15), at(0.58, 0.52), at(0.58, 0.88), at(0.42, 0.78), at(0.42, 0.52)],
-                s,
-            ));
+            p.add(Shape::closed_line(vec![at(0.1, 0.15), at(0.9, 0.15), at(0.58, 0.52), at(0.58, 0.88), at(0.42, 0.78), at(0.42, 0.52)], s));
         }
         Icon::Grid => {
             for (x, y) in [(0.12, 0.12), (0.55, 0.12), (0.12, 0.55), (0.55, 0.55)] {
@@ -189,20 +185,14 @@ pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
             p.circle_filled(c, w * 0.13, Color32::from_black_alpha(160));
         }
         Icon::Folder | Icon::FolderPlus => {
-            p.add(Shape::closed_line(
-                vec![at(0.08, 0.2), at(0.38, 0.2), at(0.48, 0.32), at(0.92, 0.32), at(0.92, 0.85), at(0.08, 0.85)],
-                s,
-            ));
+            p.add(Shape::closed_line(vec![at(0.08, 0.2), at(0.38, 0.2), at(0.48, 0.32), at(0.92, 0.32), at(0.92, 0.85), at(0.08, 0.85)], s));
             if icon == Icon::FolderPlus {
                 p.line_segment([at(0.5, 0.45), at(0.5, 0.75)], s);
                 p.line_segment([at(0.35, 0.6), at(0.65, 0.6)], s);
             }
         }
         Icon::FilePlus => {
-            p.add(Shape::closed_line(
-                vec![at(0.2, 0.08), at(0.6, 0.08), at(0.82, 0.3), at(0.82, 0.92), at(0.2, 0.92)],
-                s,
-            ));
+            p.add(Shape::closed_line(vec![at(0.2, 0.08), at(0.6, 0.08), at(0.82, 0.3), at(0.82, 0.92), at(0.2, 0.92)], s));
             p.add(Shape::line(vec![at(0.6, 0.08), at(0.6, 0.3), at(0.82, 0.3)], s));
             p.line_segment([at(0.51, 0.45), at(0.51, 0.78)], s);
             p.line_segment([at(0.35, 0.615), at(0.67, 0.615)], s);
@@ -285,8 +275,14 @@ pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
             let star = |cx: f32, cy: f32, rr: f32| {
                 let k = rr * 0.28;
                 vec![
-                    at(cx, cy - rr), at(cx + k, cy - k), at(cx + rr, cy), at(cx + k, cy + k),
-                    at(cx, cy + rr), at(cx - k, cy + k), at(cx - rr, cy), at(cx - k, cy - k),
+                    at(cx, cy - rr),
+                    at(cx + k, cy - k),
+                    at(cx + rr, cy),
+                    at(cx + k, cy + k),
+                    at(cx, cy + rr),
+                    at(cx - k, cy + k),
+                    at(cx - rr, cy),
+                    at(cx - k, cy - k),
                 ]
             };
             // The star isn't convex, so it is filled as triangles from its middle.
@@ -452,10 +448,7 @@ pub fn paint_pattern(p: &Painter, rect: Rect) {
                 }
                 4 => {
                     // gem
-                    p.add(Shape::closed_line(
-                        vec![c + vec2(0.0, -r), c + vec2(r * 0.8, 0.0), c + vec2(0.0, r), c + vec2(-r * 0.8, 0.0)],
-                        s,
-                    ));
+                    p.add(Shape::closed_line(vec![c + vec2(0.0, -r), c + vec2(r * 0.8, 0.0), c + vec2(0.0, r), c + vec2(-r * 0.8, 0.0)], s));
                 }
                 _ => {}
             }
@@ -472,11 +465,7 @@ pub fn paint_block(p: &Painter, tex: TextureId, center: Pos2, size: f32) {
     let b = pos2(center.x, center.y);
     let l = pos2(center.x - w / 2.0, center.y - h / 4.0);
     let down = vec2(0.0, h / 2.0);
-    p.add(Shape::ellipse_filled(
-        pos2(center.x, center.y + h / 2.0 + 6.0),
-        vec2(w * 0.42, h * 0.07),
-        Color32::from_black_alpha(110),
-    ));
+    p.add(Shape::ellipse_filled(pos2(center.x, center.y + h / 2.0 + 6.0), vec2(w * 0.42, h * 0.07), Color32::from_black_alpha(110)));
     let mut mesh = Mesh::with_texture(tex);
     let mut quad = |pts: [Pos2; 4], uv: [Pos2; 4], shade: u8| {
         let i = mesh.vertices.len() as u32;
@@ -504,11 +493,7 @@ pub fn fit_text(p: &Painter, pos: Pos2, anchor: Align2, text: &str, font: FontId
     let chars: Vec<char> = text.chars().collect();
     let mut n = chars.len();
     loop {
-        let t = if n == chars.len() {
-            text.to_string()
-        } else {
-            chars[..n].iter().collect::<String>().trim_end().to_string() + "…"
-        };
+        let t = if n == chars.len() { text.to_string() } else { chars[..n].iter().collect::<String>().trim_end().to_string() + "…" };
         let g = p.layout_no_wrap(t, font.clone(), color);
         if g.size().x <= max_w || n <= 1 {
             let rect = anchor.anchor_size(pos, g.size());
@@ -539,8 +524,30 @@ impl Lang {
 }
 
 const JS_WORDS: [&str; 24] = [
-    "import", "from", "export", "const", "let", "var", "function", "return", "if", "else", "for", "while", "of", "in", "new", "class",
-    "async", "await", "true", "false", "null", "undefined", "this", "break",
+    "import",
+    "from",
+    "export",
+    "const",
+    "let",
+    "var",
+    "function",
+    "return",
+    "if",
+    "else",
+    "for",
+    "while",
+    "of",
+    "in",
+    "new",
+    "class",
+    "async",
+    "await",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "this",
+    "break",
 ];
 
 /// Colours JSON, JavaScript and .mcfunction text for the code editors.
@@ -566,9 +573,7 @@ pub fn code_layout(text: &str, lang: Lang, wrap: f32) -> egui::text::LayoutJob {
     while i < chars.len() {
         let c = chars[i];
         let start = i;
-        if (lang == Lang::Function && c == '#' && (i == 0 || chars[i - 1] == '\n'))
-            || (lang != Lang::Function && c == '/' && chars.get(i + 1) == Some(&'/'))
-        {
+        if (lang == Lang::Function && c == '#' && (i == 0 || chars[i - 1] == '\n')) || (lang != Lang::Function && c == '/' && chars.get(i + 1) == Some(&'/')) {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
@@ -686,11 +691,14 @@ pub fn stepper<N: egui::emath::Numeric>(ui: &mut Ui, value: &mut N, step: f64, m
     if small_square(ui, true) {
         v -= step;
     }
-    let decimals = if N::INTEGRAL { 0 } else if step < 0.1 { 2 } else { 1 };
-    ui.add_sized(
-        [64.0, 30.0],
-        egui::DragValue::new(&mut v).speed(step / 4.0).range(min..=max).max_decimals(decimals),
-    );
+    let decimals = if N::INTEGRAL {
+        0
+    } else if step < 0.1 {
+        2
+    } else {
+        1
+    };
+    ui.add_sized([64.0, 30.0], egui::DragValue::new(&mut v).speed(step / 4.0).range(min..=max).max_decimals(decimals));
     if small_square(ui, false) {
         v += step;
     }
@@ -709,27 +717,34 @@ pub fn card(ui: &mut Ui, title: &str, tip: &str, toggle: Option<&mut bool>, body
     let w = ui.available_width();
     let open = toggle.as_ref().map(|t| **t).unwrap_or(true);
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::Frame::NONE.fill(card_head()).corner_radius(CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } }).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
-        ui.set_width(w - 32.0);
-        ui.horizontal(|ui| {
-            let r = ui.label(egui::RichText::new(title).font(FontId::monospace(15.5)).color(TEXT).strong());
-            if !tip.is_empty() {
-                r.on_hover_text(tip);
-                ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED)).on_hover_text(tip);
-            }
-            if let Some(t) = toggle {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    flipped = switch(ui, t);
-                });
-            }
-        });
-    });
-    if open {
-        egui::Frame::NONE.fill(CARD_BODY).corner_radius(CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+    egui::Frame::NONE
+        .fill(card_head())
+        .corner_radius(CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } })
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
             ui.set_width(w - 32.0);
-            ui.spacing_mut().item_spacing.y = 10.0;
-            body(ui);
+            ui.horizontal(|ui| {
+                let r = ui.label(egui::RichText::new(title).font(FontId::monospace(15.5)).color(TEXT).strong());
+                if !tip.is_empty() {
+                    r.on_hover_text(tip);
+                    ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED)).on_hover_text(tip);
+                }
+                if let Some(t) = toggle {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        flipped = switch(ui, t);
+                    });
+                }
+            });
         });
+    if open {
+        egui::Frame::NONE.fill(CARD_BODY).corner_radius(CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }).inner_margin(egui::Margin::symmetric(16, 12)).show(
+            ui,
+            |ui| {
+                ui.set_width(w - 32.0);
+                ui.spacing_mut().item_spacing.y = 10.0;
+                body(ui);
+            },
+        );
     }
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.add_space(10.0);

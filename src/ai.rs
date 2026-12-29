@@ -4,8 +4,7 @@
 use crate::mcp::{tools_for_access, Server, ToolAccess};
 use crate::project::Workspace;
 use anthropic::types::beta::messages::{
-    BetaContentBlock, BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool, BetaToolInputSchema,
-    MessageCreateParams,
+    BetaContentBlock, BetaFallbacksParam, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTool, BetaToolInputSchema, MessageCreateParams,
 };
 use anthropic::{ApiErrorKind, CallError, Client};
 use serde_json::Value;
@@ -29,7 +28,13 @@ pub struct Provider {
 pub const PROVIDERS: [Provider; 10] = [
     Provider { key: "claude", name: "Claude", base_url: "", key_page: "platform.claude.com", needs_key: true },
     Provider { key: "openai", name: "OpenAI", base_url: "https://api.openai.com/v1", key_page: "platform.openai.com", needs_key: true },
-    Provider { key: "gemini", name: "Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", key_page: "aistudio.google.com", needs_key: true },
+    Provider {
+        key: "gemini",
+        name: "Gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        key_page: "aistudio.google.com",
+        needs_key: true,
+    },
     Provider { key: "openrouter", name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", key_page: "openrouter.ai", needs_key: true },
     Provider { key: "groq", name: "Groq", base_url: "https://api.groq.com/openai/v1", key_page: "console.groq.com", needs_key: true },
     Provider { key: "mistral", name: "Mistral", base_url: "https://api.mistral.ai/v1", key_page: "console.mistral.ai", needs_key: true },
@@ -113,7 +118,11 @@ fn step_text(name: &str, input: &Value, ok: bool) -> String {
         "check_addon" => "Checked the add-on".to_string(),
         other => other.to_string(),
     };
-    if ok { what } else { format!("{what} (failed, trying again)") }
+    if ok {
+        what
+    } else {
+        format!("{what} (failed, trying again)")
+    }
 }
 
 fn first_ask(prompt: String, addon: &Option<String>) -> String {
@@ -123,7 +132,15 @@ fn first_ask(prompt: String, addon: &Option<String>) -> String {
     }
 }
 
-async fn run(client: Client, model: &str, mut server: Server, prompt: String, addon: Option<String>, access: &ToolAccess, tx: &Sender<Note>) -> Result<String, String> {
+async fn run(
+    client: Client,
+    model: &str,
+    mut server: Server,
+    prompt: String,
+    addon: Option<String>,
+    access: &ToolAccess,
+    tx: &Sender<Note>,
+) -> Result<String, String> {
     let ask = first_ask(prompt, &addon);
     let model = if model.trim().is_empty() { MODEL } else { model.trim() };
     let mut params = MessageCreateParams::new(model, [BetaMessageParam::user(ask)], 16000)
@@ -217,10 +234,8 @@ fn base(setup: &Setup) -> Result<String, String> {
 }
 
 async fn post(setup: &Setup, path: &str, body: &Value) -> Result<Value, String> {
-    let mut req = http()?
-        .post(format!("{}{path}", base(setup)?))
-        .header("Content-Type", "application/json")
-        .body(serde_json::to_vec(body).map_err(|e| e.to_string())?);
+    let mut req =
+        http()?.post(format!("{}{path}", base(setup)?)).header("Content-Type", "application/json").body(serde_json::to_vec(body).map_err(|e| e.to_string())?);
     if !setup.key.trim().is_empty() {
         req = req.bearer_auth(setup.key.trim());
     }
@@ -251,7 +266,8 @@ pub async fn list_models(setup: &Setup) -> Result<Vec<String>, String> {
         req = req.bearer_auth(setup.key.trim());
     }
     let v = send(req).await?;
-    let mut ids: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(|s| s.trim_start_matches("models/").to_string())).collect();
+    let mut ids: Vec<String> =
+        v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(|s| s.trim_start_matches("models/").to_string())).collect();
     ids.sort();
     if ids.is_empty() {
         return Err("The provider didn't list any models. Type the model's name instead.".into());
@@ -264,7 +280,8 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
     if setup.model.trim().is_empty() {
         return Err("Pick a model in Settings, under AI helper.".into());
     }
-    let mut messages = vec![serde_json::json!({ "role": "system", "content": SYSTEM }), serde_json::json!({ "role": "user", "content": first_ask(prompt, &addon) })];
+    let mut messages =
+        vec![serde_json::json!({ "role": "system", "content": SYSTEM }), serde_json::json!({ "role": "user", "content": first_ask(prompt, &addon) })];
     let tools = openai_tools(&setup.access);
     for _ in 0..80 {
         let body = serde_json::json!({ "model": setup.model.trim(), "messages": messages, "tools": tools, "tool_choice": "auto" });
@@ -451,7 +468,8 @@ mod tests {
                     }
                 }
                 let body = reply.to_string();
-                write!(sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                write!(sock, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body)
+                    .unwrap();
             }
             bodies
         });

@@ -29,10 +29,8 @@ fn candidates() -> Vec<PathBuf> {
         for name in ["Microsoft.MinecraftUWP", "Microsoft.MinecraftWindowsBeta"] {
             use std::os::windows::process::CommandExt;
             let script = format!("(Get-AppxPackage -Name {name} | Select-Object -First 1).InstallLocation");
-            if let Ok(o) = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .creation_flags(0x0800_0000)
-                .output()
+            if let Ok(o) =
+                std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(0x0800_0000).output()
             {
                 let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
                 if !p.is_empty() {
@@ -48,7 +46,14 @@ fn candidates() -> Vec<PathBuf> {
             // The Xbox app's game folder: XboxGames, or the name saved in the drive's .GamingRoot file.
             let mut roots = vec![drive.join("XboxGames")];
             if let Ok(b) = std::fs::read(drive.join(".GamingRoot")) {
-                let words: Vec<u16> = b.get(8..).unwrap_or_default().chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|w| *w != 0).collect();
+                let words: Vec<u16> = b
+                    .get(8..)
+                    .unwrap_or_default()
+                    .chunks(2)
+                    .filter(|c| c.len() == 2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|w| *w != 0)
+                    .collect();
                 let name = String::from_utf16_lossy(&words);
                 if !name.trim().is_empty() {
                     roots.push(drive.join(name.trim()));
@@ -137,11 +142,15 @@ impl GameArt {
         let mut items = pngs(&root.join("textures").join("items"));
         let blocks = pngs(&root.join("textures").join("blocks"));
         // item_texture.json names the pictures of items whose file names differ.
-        if let Some(v) = std::fs::read_to_string(root.join("textures").join("item_texture.json")).ok().and_then(|t| crate::project::parse_json_lenient(&t).ok()) {
+        if let Some(v) = std::fs::read_to_string(root.join("textures").join("item_texture.json")).ok().and_then(|t| crate::project::parse_json_lenient(&t).ok())
+        {
             if let Some(map) = v["texture_data"].as_object() {
                 for (name, entry) in map {
                     let t = &entry["textures"];
-                    let first = t.as_str().or_else(|| t.as_array().and_then(|a| a.first()).and_then(|x| x.as_str().or_else(|| x["path"].as_str()))).or_else(|| t["path"].as_str());
+                    let first = t
+                        .as_str()
+                        .or_else(|| t.as_array().and_then(|a| a.first()).and_then(|x| x.as_str().or_else(|| x["path"].as_str())))
+                        .or_else(|| t["path"].as_str());
                     if let Some(rel) = first {
                         let png = root.join(format!("{rel}.png"));
                         if png.is_file() {
@@ -359,7 +368,8 @@ mod tests {
         std::fs::write(v.join("blocks/log_oak.png"), &png).unwrap();
         std::fs::write(v.join("blocks/glass.png"), &png).unwrap();
         // A comment, like the game's own files have.
-        std::fs::write(v.join("item_texture.json"), "// made up\n{ \"texture_data\": { \"totem_of_undying\": { \"textures\": \"textures/items/totem\" } } }").unwrap();
+        std::fs::write(v.join("item_texture.json"), "// made up\n{ \"texture_data\": { \"totem_of_undying\": { \"textures\": \"textures/items/totem\" } } }")
+            .unwrap();
         t
     }
 

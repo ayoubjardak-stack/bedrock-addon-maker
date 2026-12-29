@@ -1,7 +1,7 @@
 //! Looks over an add-on for mistakes that would stop it working in game.
 
 use crate::content::full_id;
-use crate::project::{list_files, parse_json_lenient, read_json, Addon, PartDef, Part};
+use crate::project::{list_files, parse_json_lenient, read_json, Addon, Part, PartDef};
 use std::fs;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +55,9 @@ fn check_manifest(out: &mut Vec<Issue>, label: &str, path: &std::path::Path, hea
     } else if uuid::Uuid::parse_str(actual_header).is_err() {
         out.push(err(format!("{label}/manifest.json has an invalid header UUID: {actual_header}. Generate a new UUID in Pack settings.")));
     } else if actual_header != header_uuid {
-        out.push(err(format!("{label}/manifest.json header UUID does not match this project's saved pack ID. Restore the saved UUID ({header_uuid}) in header.uuid.")));
+        out.push(err(format!(
+            "{label}/manifest.json header UUID does not match this project's saved pack ID. Restore the saved UUID ({header_uuid}) in header.uuid."
+        )));
     }
 
     let Some(modules) = manifest["modules"].as_array() else {
@@ -102,11 +104,7 @@ pub fn check(a: &Addon) -> Vec<Issue> {
     }
 
     // A manifest can be syntactically valid JSON and still have broken pack IDs.
-    let bp_modules: Vec<&str> = if a.meta.scripts {
-        vec![&a.meta.bp_module_uuid, &a.meta.script_module_uuid]
-    } else {
-        vec![&a.meta.bp_module_uuid]
-    };
+    let bp_modules: Vec<&str> = if a.meta.scripts { vec![&a.meta.bp_module_uuid, &a.meta.script_module_uuid] } else { vec![&a.meta.bp_module_uuid] };
     check_manifest(&mut out, "BP", &a.bp_dir().join("manifest.json"), &a.meta.bp_uuid, &bp_modules);
     check_manifest(&mut out, "RP", &a.rp_dir().join("manifest.json"), &a.meta.rp_uuid, &[&a.meta.rp_module_uuid]);
 
@@ -169,9 +167,7 @@ pub fn check(a: &Addon) -> Vec<Issue> {
                     }
                     if e.model == "custom" {
                         let found = list_files(&a.rp_dir().join("models")).iter().any(|rel| {
-                            read_json(&a.rp_dir().join("models").join(rel))
-                                .map(|v| v.to_string().contains(&format!("\"{}\"", e.geometry)))
-                                .unwrap_or(false)
+                            read_json(&a.rp_dir().join("models").join(rel)).map(|v| v.to_string().contains(&format!("\"{}\"", e.geometry))).unwrap_or(false)
                         });
                         if !found {
                             out.push(err(format!("Entity {} uses the model {}, but no model file has it.", e.id, e.geometry)));
@@ -203,7 +199,8 @@ mod tests {
         assert!(check(&a).is_empty(), "{:?}", check(&a));
         let mut grid = vec![String::new(); 9];
         grid[0] = "ayub:ruby".into();
-        w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shapeless, grid, result: "ayub:sapphire".into(), count: 1 })).unwrap();
+        w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shapeless, grid, result: "ayub:sapphire".into(), count: 1 }))
+            .unwrap();
         fs::write(a.bp_dir().join("items/broken.json"), "{ nope").unwrap();
         fs::remove_file(a.rp_dir().join("textures/items/ayub_ruby.png")).unwrap();
         let a = w.get(&slug).unwrap().clone();

@@ -319,11 +319,7 @@ pub fn identifier(s: &str) -> String {
 
 /// A name that is safe as a Windows folder or file name.
 pub fn file_safe(s: &str) -> String {
-    let cleaned: String = s
-        .trim()
-        .chars()
-        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
-        .collect();
+    let cleaned: String = s.trim().chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
     let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
     if cleaned.is_empty() {
         "addon".into()
@@ -416,10 +412,7 @@ impl Workspace {
     }
 
     pub fn reload(&mut self) -> Result<()> {
-        let wf: WorkspaceFile = fs::read_to_string(self.root.join("workspace.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let wf: WorkspaceFile = fs::read_to_string(self.root.join("workspace.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         self.folders = wf.folders;
         self.addons.clear();
         if let Ok(entries) = fs::read_dir(self.root.join("addons")) {
@@ -458,8 +451,7 @@ impl Workspace {
     pub fn delete_folder(&mut self, name: &str) -> Result<()> {
         self.folders.retain(|f| f != name);
         self.save_workspace()?;
-        let slugs: Vec<String> =
-            self.addons.iter().filter(|a| a.meta.folder.as_deref() == Some(name)).map(|a| a.slug.clone()).collect();
+        let slugs: Vec<String> = self.addons.iter().filter(|a| a.meta.folder.as_deref() == Some(name)).map(|a| a.slug.clone()).collect();
         for s in slugs {
             self.move_to_folder(&s, None)?;
         }
@@ -807,11 +799,8 @@ fn merge_manifest(path: &Path, m: &AddonMeta, bp: bool) -> Result<()> {
     }
     let strings = v["format_version"] == json!(3) || v["header"]["version"].is_string();
     let ver = if strings { json!(m.version_string()) } else { json!(m.version) };
-    let (uuid, module_uuid, module_type, other) = if bp {
-        (&m.bp_uuid, &m.bp_module_uuid, "data", &m.rp_uuid)
-    } else {
-        (&m.rp_uuid, &m.rp_module_uuid, "resources", &m.bp_uuid)
-    };
+    let (uuid, module_uuid, module_type, other) =
+        if bp { (&m.bp_uuid, &m.bp_module_uuid, "data", &m.rp_uuid) } else { (&m.rp_uuid, &m.rp_module_uuid, "resources", &m.bp_uuid) };
     if !v["header"].is_object() {
         v["header"] = json!({});
     }
@@ -1099,11 +1088,7 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
         }
     }
     write_item_scripts(addon)?;
-    merge_texture_list(
-        &rp.join("textures/item_texture.json"),
-        json!({ "resource_pack_name": m.name, "texture_name": "atlas.items" }),
-        item_tex,
-    )?;
+    merge_texture_list(&rp.join("textures/item_texture.json"), json!({ "resource_pack_name": m.name, "texture_name": "atlas.items" }), item_tex)?;
 
     // Blocks
     let mut terrain = Map::new();
@@ -1149,9 +1134,7 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
         if e.model != "custom" {
             write_json(&rp.join(format!("models/entity/{key}.geo.json")), &content::entity_geometry_json(ns, e))?;
         }
-        write_png_if_missing(&rp.join(format!("textures/entity/{key}.png")), || {
-            crate::art::entity_placeholder(&e.egg_base, &e.egg_spots).png()
-        })?;
+        write_png_if_missing(&rp.join(format!("textures/entity/{key}.png")), || crate::art::entity_placeholder(&e.egg_base, &e.egg_spots).png())?;
         let loot = bp.join(format!("loot_tables/entities/{}.json", e.id));
         if e.drops.iter().any(|d| !d.item.trim().is_empty()) {
             write_json(&loot, &content::loot_table(&e.drops))?;
@@ -1424,25 +1407,52 @@ pub(crate) mod tests {
         let (_t, mut w) = ws();
         let slug = w.create_addon(&new("Ruby")).unwrap();
         w.save_part(&slug, None, item("Ruby")).unwrap();
-        let block = BlockDef { display_name: "Ruby Block".into(), top_bottom: true, drops: "item".into(), drop_item: "ayub:ruby".into(), drop_max: 3, ..Default::default() };
+        let block = BlockDef {
+            display_name: "Ruby Block".into(),
+            top_bottom: true,
+            drops: "item".into(),
+            drop_item: "ayub:ruby".into(),
+            drop_max: 3,
+            ..Default::default()
+        };
         w.save_part(&slug, None, PartDef::Block(block)).unwrap();
-        assert!(w.save_part(&slug, None, PartDef::Block(BlockDef { id: "ruby".into(), display_name: "x".into(), ..Default::default() })).is_err(), "block id clashes with item id");
+        assert!(
+            w.save_part(&slug, None, PartDef::Block(BlockDef { id: "ruby".into(), display_name: "x".into(), ..Default::default() })).is_err(),
+            "block id clashes with item id"
+        );
         let mut golem = EntityDef { display_name: "Ruby Golem".into(), ..Default::default() };
         golem.drops.push(DropDef { item: "ayub:ruby".into(), ..Default::default() });
         golem.spawn.enabled = true;
         w.save_part(&slug, None, PartDef::Entity(golem)).unwrap();
         let mut grid = vec!["ayub:ruby".to_string(); 9];
         grid[4] = "diamond".into();
-        let rid = w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid: grid.clone(), result: "ayub:ruby_block".into(), count: 1 })).unwrap();
-        let rid2 = w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid, result: "ayub:ruby_block".into(), count: 2 })).unwrap();
+        let rid = w
+            .save_part(
+                &slug,
+                None,
+                PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid: grid.clone(), result: "ayub:ruby_block".into(), count: 1 }),
+            )
+            .unwrap();
+        let rid2 = w
+            .save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shaped, grid, result: "ayub:ruby_block".into(), count: 2 }))
+            .unwrap();
         assert_ne!(rid, rid2);
         let a = w.get(&slug).unwrap().clone();
         assert_eq!(a.meta.part_count(), 5);
         for f in [
-            "BP/blocks/ruby_block.json", "BP/loot_tables/blocks/ruby_block.json", "BP/entities/ruby_golem.json",
-            "BP/loot_tables/entities/ruby_golem.json", "BP/spawn_rules/ruby_golem.json", "BP/recipes/ruby_block.json",
-            "RP/entity/ruby_golem.entity.json", "RP/models/entity/ayub_ruby_golem.geo.json", "RP/textures/entity/ayub_ruby_golem.png",
-            "RP/textures/blocks/ayub_ruby_block.png", "RP/textures/blocks/ayub_ruby_block_top.png", "RP/textures/terrain_texture.json", "RP/blocks.json",
+            "BP/blocks/ruby_block.json",
+            "BP/loot_tables/blocks/ruby_block.json",
+            "BP/entities/ruby_golem.json",
+            "BP/loot_tables/entities/ruby_golem.json",
+            "BP/spawn_rules/ruby_golem.json",
+            "BP/recipes/ruby_block.json",
+            "RP/entity/ruby_golem.entity.json",
+            "RP/models/entity/ayub_ruby_golem.geo.json",
+            "RP/textures/entity/ayub_ruby_golem.png",
+            "RP/textures/blocks/ayub_ruby_block.png",
+            "RP/textures/blocks/ayub_ruby_block_top.png",
+            "RP/textures/terrain_texture.json",
+            "RP/blocks.json",
         ] {
             assert!(a.dir.join(f).exists(), "{f} missing");
         }
@@ -1470,7 +1480,11 @@ pub(crate) mod tests {
         let a = w.get(&slug).unwrap().clone();
         // pretend another tool added things
         fs::write(a.rp_dir().join("texts/en_US.lang"), "pack.name=old\nitem.other:thing.name=Thing\n").unwrap();
-        write_json(&a.rp_dir().join("textures/item_texture.json"), &json!({"resource_pack_name":"x","texture_name":"atlas.items","texture_data":{"other_thing":{"textures":"textures/items/thing"}}})).unwrap();
+        write_json(
+            &a.rp_dir().join("textures/item_texture.json"),
+            &json!({"resource_pack_name":"x","texture_name":"atlas.items","texture_data":{"other_thing":{"textures":"textures/items/thing"}}}),
+        )
+        .unwrap();
         let mut man = read_json(&a.bp_dir().join("manifest.json")).unwrap();
         man["capabilities"] = json!(["script_eval"]);
         write_json(&a.bp_dir().join("manifest.json"), &man).unwrap();
