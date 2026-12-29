@@ -38,6 +38,7 @@ pub enum EditorAction {
     Close,
     Delete,
     Detach,
+    OpenBlockbench(std::path::PathBuf),
 }
 
 pub struct PartEditor {
@@ -52,6 +53,8 @@ pub struct PartEditor {
     pub json_file: usize,
     pub geo_bones: Vec<String>,
     pub geo_size: [u32; 2],
+    pub preview_yaw: f32,
+    pub preview_pitch: f32,
     pub error: Option<String>,
     /// The texture library is showing in place of the canvas.
     pub library_open: bool,
@@ -88,6 +91,8 @@ impl PartEditor {
             json_file: 0,
             geo_bones: vec![],
             geo_size: [64, 64],
+            preview_yaw: 0.65,
+            preview_pitch: 0.42,
             error: None,
             library_open: false,
             library: vec![],
@@ -127,7 +132,8 @@ impl PartEditor {
                 continue;
             }
             // Load the saved file for this label if there is one.
-            let from_file = if self.is_new() {
+            let keep_imported_model_texture = matches!(&self.draft, PartDef::Entity(x) if x.model == "custom");
+            let from_file = if self.is_new() && !keep_imported_model_texture {
                 None
             } else {
                 saved_paths.iter().find(|(l, _)| l == label).and_then(|(_, p)| std::fs::read(p).ok()).and_then(|b| PixelPainter::from_png(&b))
