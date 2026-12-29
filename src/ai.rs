@@ -106,6 +106,11 @@ fn step_text(name: &str, input: &Value, ok: bool) -> String {
         "set_texture" => format!("Set the texture of {}", s("id")),
         "add_tick_function" => format!("Added the tick function {}", s("name")),
         "set_pack" => "Changed the add-on's details".to_string(),
+        "write_pack_file" => format!("Wrote the pack file {}", s("path")),
+        "github_search_repositories" => "Searched public GitHub repositories".to_string(),
+        "github_list_repo_tree" => "Inspected a public GitHub repository".to_string(),
+        "github_read_repo_file" => format!("Read a GitHub file {}", s("path")),
+        "list_pack_files" | "read_pack_file" => return String::new(),
         "check_addon" => "Checked the add-on".to_string(),
         other => other.to_string(),
     };
@@ -169,7 +174,7 @@ async fn run(client: Client, model: &str, mut server: Server, prompt: String, ad
             other => return Err(format!("Claude stopped early ({other:?}).")),
         }
     }
-    Err("Stopped after 40 steps. What was made so far is saved.".into())
+    Err("Stopped after 80 steps. What was made so far is saved.".into())
 }
 
 /// Puts an API failure in plain words.
@@ -195,7 +200,6 @@ const NO_KEY: &str = "No Claude API key yet. Add one in Settings, under AI helpe
 fn openai_tools(access: &ToolAccess) -> Vec<Value> {
     let Value::Array(list) = tools_for_access(access) else { return vec![] };
     list.into_iter()
-        .filter(|t| !matches!(t["name"].as_str(), Some("export_addon" | "install_addon")))
         .map(|t| serde_json::json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } }))
         .collect()
 }
@@ -263,7 +267,7 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
     }
     let mut messages = vec![serde_json::json!({ "role": "system", "content": SYSTEM }), serde_json::json!({ "role": "user", "content": first_ask(prompt, &addon) })];
     let tools = openai_tools(&setup.access);
-    for _ in 0..40 {
+    for _ in 0..80 {
         let body = serde_json::json!({ "model": setup.model.trim(), "messages": messages, "tools": tools, "tool_choice": "auto" });
         let v = post(setup, "/chat/completions", &body).await?;
         let choice = &v["choices"][0];
