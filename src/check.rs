@@ -201,7 +201,7 @@ mod tests {
         grid[0] = "ayub:ruby".into();
         w.save_part(&slug, None, PartDef::Recipe(RecipeDef { id: "".into(), kind: RecipeKind::Shapeless, grid, result: "ayub:sapphire".into(), count: 1 }))
             .unwrap();
-        fs::write(a.bp_dir().join("items/broken.json"), "{ nope").unwrap();
+        crate::safety::write_atomic(a.bp_dir().join("items/broken.json"), "{ nope").unwrap();
         fs::remove_file(a.rp_dir().join("textures/items/ayub_ruby.png")).unwrap();
         let a = w.get(&slug).unwrap().clone();
         let issues = check(&a);

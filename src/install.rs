@@ -84,7 +84,7 @@ mod tests {
         // someone else's pack with the same folder name must survive
         let other = mojang.join("development_behavior_packs/Install Me BP");
         fs::create_dir_all(&other).unwrap();
-        fs::write(other.join("manifest.json"), r#"{"header":{"uuid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}"#).unwrap();
+        crate::safety::write_atomic(other.join("manifest.json"), r#"{"header":{"uuid":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}"#).unwrap();
         let a = w.get(&slug).unwrap().clone();
         let (bp, rp) = install(&a, &mojang).unwrap();
         assert!(other.join("manifest.json").exists());

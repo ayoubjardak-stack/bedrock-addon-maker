@@ -253,6 +253,22 @@ impl Server {
             .ok_or_else(|| format!("There's no add-on \"{want}\". Call list_addons."))
     }
 
+    /// Before an AI tool changes an add-on, keep a copy, at most one every two minutes so a
+    /// run of many small changes makes one backup.
+    fn backup_before_change(&self, name: &str, a: &Value) {
+        const CHANGES: [&str; 9] =
+            ["add_item", "add_block", "add_entity", "add_recipe", "edit_part", "set_texture", "add_tick_function", "set_pack", "write_pack_file"];
+        if !CHANGES.contains(&name) {
+            return;
+        }
+        let Ok(slug) = self.slug(a) else { return };
+        let Some(addon) = self.ws.get(&slug) else { return };
+        let recent = crate::safety::list_backups(&self.ws.root, &slug).first().is_some_and(|b| crate::project::now_secs().saturating_sub(b.when) < 120);
+        if !recent {
+            let _ = crate::safety::backup(&self.ws.root, &addon.dir, &slug, "before AI change");
+        }
+    }
+
     fn addon(&self, slug: &str) -> Result<Addon, String> {
         self.ws.get(slug).cloned().ok_or_else(|| "That add-on no longer exists.".into())
     }
@@ -360,6 +376,7 @@ impl Server {
 
     pub fn call(&mut self, name: &str, a: &Value) -> Out {
         let _ = self.ws.reload();
+        self.backup_before_change(name, a);
         match name {
             "list_addons" => Ok(json!(self.ws.addons.iter().map(summary).collect::<Vec<_>>())),
             "list_templates" => {
@@ -529,7 +546,7 @@ impl Server {
                     crate::art::Pixels::from_png(&bytes).ok_or("That isn't a png the app can read (up to 1024 pixels).")?.png()
                 };
                 std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-                std::fs::write(&path, png).map_err(|e| e.to_string())?;
+                crate::safety::write_atomic(&path, png).map_err(|e| e.to_string())?;
                 Ok(json!({ "texture": label, "file": path.display().to_string() }))
             }
             "add_tick_function" => {
@@ -541,7 +558,7 @@ impl Server {
                     let file =
                         addon.bp_dir().join("functions").join(format!("{}.mcfunction", name.trim_end_matches(".mcfunction").to_lowercase().replace(' ', "_")));
                     let text: String = cmds.lines().map(|l| l.trim().trim_start_matches('/')).filter(|l| !l.is_empty()).map(|l| format!("{l}\n")).collect();
-                    std::fs::write(file, text).map_err(|e| e.to_string())?;
+                    crate::safety::write_atomic(file, text).map_err(|e| e.to_string())?;
                 }
                 Ok(json!({ "added": name }))
             }
@@ -604,6 +621,12 @@ impl Server {
                 if !["json", "js", "mcfunction", "lang", "txt", "material", "properties", "molang"].contains(&ext.as_str()) {
                     return Err("Only text pack files are supported (.json, .js, .mcfunction, .lang, .txt, .material, .properties, .molang).".into());
                 }
+                // A broken JSON file would stop the pack from loading in the game.
+                if ext == "json" {
+                    if let Err(e) = crate::project::parse_json_lenient(content) {
+                        return Err(format!("That isn't valid JSON ({e}), so nothing was written. Fix it and try again."));
+                    }
+                }
                 let (addon, _root, path) = self.pack_file_path(&slug, pack, relative, true)?;
                 let existed = path.exists();
                 let backup = if existed {
@@ -621,7 +644,7 @@ impl Server {
                 } else {
                     None
                 };
-                std::fs::write(&path, content).map_err(|e| e.to_string())?;
+                crate::safety::write_atomic(&path, content).map_err(|e| e.to_string())?;
                 Ok(json!({ "written": path.display().to_string(), "created": !existed, "backup": backup }))
             }
             "github_search_repositories" => {

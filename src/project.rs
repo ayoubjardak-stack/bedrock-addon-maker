@@ -298,6 +298,8 @@ pub struct Workspace {
     pub root: PathBuf,
     pub folders: Vec<String>,
     pub addons: Vec<Addon>,
+    /// Add-on folders whose addon.json can't be read: folder name and why.
+    pub broken: Vec<(String, String)>,
 }
 
 /// Lowercase letters, digits and `_` only. Used for ids and namespaces.
@@ -338,7 +340,7 @@ pub fn write_json(path: &Path, value: &Value) -> Result<()> {
         fs::create_dir_all(p).map_err(io("create folder"))?;
     }
     let text = serde_json::to_string_pretty(value).map_err(io("json"))?;
-    fs::write(path, text + "\n").map_err(io("write file"))
+    crate::safety::write_atomic(path, text + "\n").map_err(io("write file"))
 }
 
 /// Reads JSON that may have comments, as Bedrock files often do.
@@ -403,8 +405,9 @@ impl Workspace {
         let root = root.into();
         fs::create_dir_all(root.join("addons")).map_err(io("create workspace"))?;
         fs::create_dir_all(root.join("exports")).map_err(io("create exports folder"))?;
-        let mut ws = Workspace { root, folders: vec![], addons: vec![] };
+        let mut ws = Workspace { root, folders: vec![], addons: vec![], broken: vec![] };
         ws.reload()?;
+        crate::safety::empty_old_trash(&ws.root);
         Ok(ws)
     }
 
@@ -416,15 +419,30 @@ impl Workspace {
         let wf: WorkspaceFile = fs::read_to_string(self.root.join("workspace.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         self.folders = wf.folders;
         self.addons.clear();
+        self.broken.clear();
         if let Ok(entries) = fs::read_dir(self.root.join("addons")) {
             for e in entries.flatten() {
                 let dir = e.path();
-                let Ok(text) = fs::read_to_string(dir.join("addon.json")) else { continue };
-                let Ok(meta) = serde_json::from_str::<AddonMeta>(&text) else { continue };
                 let slug = e.file_name().to_string_lossy().to_string();
-                self.addons.push(Addon { slug, dir, meta });
+                // Hidden folders are the app's own, made while restoring a backup.
+                if slug.starts_with('.') || !dir.is_dir() {
+                    continue;
+                }
+                let text = match fs::read_to_string(dir.join("addon.json")) {
+                    Ok(t) => t,
+                    Err(_) if !dir.join("BP").exists() && !dir.join("RP").exists() => continue,
+                    Err(e) => {
+                        self.broken.push((slug, format!("addon.json is missing or can't be read ({e})")));
+                        continue;
+                    }
+                };
+                match serde_json::from_str::<AddonMeta>(&text) {
+                    Ok(meta) => self.addons.push(Addon { slug, dir, meta }),
+                    Err(e) => self.broken.push((slug, format!("addon.json is damaged: {e}"))),
+                }
             }
         }
+        self.broken.sort();
         self.addons.sort_by(|a, b| b.meta.created.cmp(&a.meta.created).then(a.slug.cmp(&b.slug)));
         Ok(())
     }
@@ -574,6 +592,10 @@ impl Workspace {
     /// Returns the id it was saved under.
     pub fn save_part(&mut self, slug: &str, old_id: Option<&str>, def: PartDef) -> Result<String> {
         let addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
+        if old_id.is_some() {
+            // Changing a part that exists: a backup now and then, so older versions can come back.
+            crate::safety::routine_backup(&self.root, &addon.dir, slug);
+        }
         let part = def.part();
         let mut def = def;
         // Fill in and clean the id.
@@ -671,6 +693,8 @@ impl Workspace {
     /// Removes a part and the files that were made for it (textures are kept).
     pub fn remove_part(&mut self, slug: &str, part: Part, id: &str) -> Result<()> {
         let addon = self.get(slug).cloned().ok_or("That add-on no longer exists.")?;
+        // Deleting a part can't be undone in the editor, so keep a copy of the add-on first.
+        crate::safety::backup(&self.root, &addon.dir, slug, &format!("before deleting {id}"))?;
         remove_part_files(&addon, part, id);
         self.update(slug, |m| {
             m.remove(part, id);
@@ -701,8 +725,11 @@ impl Workspace {
         let file = functions.join(format!("{name}.mcfunction"));
         if !file.exists() {
             fs::create_dir_all(file.parent().unwrap()).map_err(io("create functions folder"))?;
-            fs::write(&file, format!("# {name}: runs every game tick\n# Put one command per line, e.g.\n# effect @a night_vision 15 0 true\n"))
-                .map_err(io("write function"))?;
+            crate::safety::write_atomic(
+                &file,
+                format!("# {name}: runs every game tick\n# Put one command per line, e.g.\n# effect @a night_vision 15 0 true\n"),
+            )
+            .map_err(io("write function"))?;
         }
         values.push(name);
         write_json(&functions.join("tick.json"), &json!({ "values": values }))
@@ -731,8 +758,41 @@ impl Workspace {
         if addon.dir.parent() != Some(self.root.join("addons").as_path()) {
             return Err("Refusing to delete a folder outside the workspace.".into());
         }
-        fs::remove_dir_all(&addon.dir).map_err(io("delete add-on"))?;
+        // It goes to Recently deleted, from where it can be brought back for 30 days.
+        crate::safety::trash(&self.root, &addon.dir)?;
         self.reload()
+    }
+
+    /// Backs up an add-on before a change that removes or replaces content.
+    pub fn backup(&self, slug: &str, reason: &str) -> Result<PathBuf> {
+        let addon = self.get(slug).ok_or("That add-on no longer exists.")?;
+        crate::safety::backup(&self.root, &addon.dir, slug, reason)
+    }
+
+    pub fn backups(&self, slug: &str) -> Vec<crate::safety::Backup> {
+        crate::safety::list_backups(&self.root, slug)
+    }
+
+    pub fn restore_backup(&mut self, slug: &str, zip: &Path) -> Result<()> {
+        // A damaged add-on isn't in the list, but its folder can still be restored.
+        let dir = match self.get(slug) {
+            Some(a) => a.dir.clone(),
+            None if self.broken.iter().any(|(s, _)| s == slug) => self.root.join("addons").join(slug),
+            None => return Err("That add-on no longer exists.".into()),
+        };
+        crate::safety::restore_backup(&self.root, &dir, slug, zip)?;
+        self.reload()
+    }
+
+    pub fn deleted(&self) -> Vec<crate::safety::Deleted> {
+        crate::safety::list_trash(&self.root)
+    }
+
+    /// Brings a deleted add-on back and returns its slug.
+    pub fn restore_deleted(&mut self, path: &Path) -> Result<String> {
+        let back = crate::safety::restore_deleted(&self.root, path)?;
+        self.reload()?;
+        Ok(back.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
     }
 
     /// Zips the behavior and resource pack into `<exports>/<Name>.mcaddon`.
@@ -884,13 +944,13 @@ fn merge_lang(path: &Path, ours: &[(String, String)], ns: &str) -> Result<()> {
     if let Some(p) = path.parent() {
         fs::create_dir_all(p).map_err(io("create texts"))?;
     }
-    fs::write(path, out).map_err(io("write lang"))
+    crate::safety::write_atomic(path, out).map_err(io("write lang"))
 }
 
 fn write_png_if_missing(path: &Path, png: impl FnOnce() -> Vec<u8>) -> Result<()> {
     if !path.exists() {
         fs::create_dir_all(path.parent().unwrap()).map_err(io("create textures"))?;
-        fs::write(path, png()).map_err(io("write texture"))?;
+        crate::safety::write_atomic(path, png()).map_err(io("write texture"))?;
     }
     Ok(())
 }
@@ -945,11 +1005,11 @@ fn write_item_scripts(addon: &Addon) -> Result<()> {
     let items = serde_json::to_string_pretty(&Value::Object(table)).map_err(io("json"))?;
     let text = ITEM_SCRIPT_TEMPLATE.replace("ITEMS_TABLE", &items);
     fs::create_dir_all(file.parent().unwrap()).map_err(io("create scripts"))?;
-    fs::write(&file, text).map_err(io("write item script"))?;
+    crate::safety::write_atomic(&file, text).map_err(io("write item script"))?;
     let line = format!("import \"./{ITEM_SCRIPT}\";");
     let current = fs::read_to_string(&main).unwrap_or_default();
     if !current.contains(ITEM_SCRIPT) {
-        fs::write(&main, format!("{line}\n{current}")).map_err(io("write script"))?;
+        crate::safety::write_atomic(&main, format!("{line}\n{current}")).map_err(io("write script"))?;
     }
     Ok(())
 }
@@ -1037,7 +1097,7 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
         let main = bp.join(&m.script_entry);
         if !main.exists() {
             fs::create_dir_all(main.parent().unwrap()).map_err(io("create scripts"))?;
-            fs::write(&main, SAMPLE_SCRIPT).map_err(io("write script"))?;
+            crate::safety::write_atomic(&main, SAMPLE_SCRIPT).map_err(io("write script"))?;
         }
     }
 
@@ -1314,7 +1374,7 @@ pub(crate) mod tests {
         let a = w.get(&slug).unwrap().clone();
         let tex = a.rp_dir().join("textures/items/ayub_ruby_gem.png");
         assert!(tex.exists());
-        fs::write(&tex, crate::art::item_placeholder_png("painted")).unwrap();
+        crate::safety::write_atomic(&tex, crate::art::item_placeholder_png("painted")).unwrap();
         // edit: rename and add durability
         let mut def = ItemDef { id: "ruby".into(), display_name: "Ruby".into(), durability: 100, ..Default::default() };
         let new_id = w.save_part(&slug, Some("ruby_gem"), PartDef::Item(def.clone())).unwrap();
@@ -1329,7 +1389,7 @@ pub(crate) mod tests {
         def.extra = "{nope".into();
         assert!(w.save_part(&slug, Some("ruby"), PartDef::Item(def)).is_err());
         // a file the app didn't make blocks a new part with the same id
-        fs::write(a.bp_dir().join("items/custom.json"), "{}").unwrap();
+        crate::safety::write_atomic(a.bp_dir().join("items/custom.json"), "{}").unwrap();
         assert!(w.save_part(&slug, None, item("Custom")).is_err());
         w.detach_part(&slug, Part::Item, "ruby").unwrap();
         assert!(a.bp_dir().join("items/ruby.json").exists(), "detached files stay");
@@ -1480,7 +1540,7 @@ pub(crate) mod tests {
         let slug = w.create_addon(&new("Mixed")).unwrap();
         let a = w.get(&slug).unwrap().clone();
         // pretend another tool added things
-        fs::write(a.rp_dir().join("texts/en_US.lang"), "pack.name=old\nitem.other:thing.name=Thing\n").unwrap();
+        crate::safety::write_atomic(a.rp_dir().join("texts/en_US.lang"), "pack.name=old\nitem.other:thing.name=Thing\n").unwrap();
         write_json(
             &a.rp_dir().join("textures/item_texture.json"),
             &json!({"resource_pack_name":"x","texture_name":"atlas.items","texture_data":{"other_thing":{"textures":"textures/items/thing"}}}),
@@ -1519,5 +1579,33 @@ pub(crate) mod tests {
         assert_eq!(image::open(w.get(&slug).unwrap().pack_icon()).unwrap().width(), 256);
         w.delete_addon(&slug).unwrap();
         assert!(w.addons.is_empty());
+    }
+
+    #[test]
+    fn damaged_addons_are_reported_and_deleted_ones_come_back() {
+        let (_t, mut w) = ws();
+        let slug = w.create_addon(&new("Ruby Tools")).unwrap();
+        let other = w.create_addon(&new("Jade")).unwrap();
+        // A damaged addon.json is listed as broken, not silently hidden.
+        let dir = w.get(&other).unwrap().dir.clone();
+        crate::safety::write_atomic(dir.join("addon.json"), "{ not json").unwrap();
+        w.reload().unwrap();
+        assert!(w.get(&other).is_none());
+        assert_eq!(w.broken.len(), 1);
+        assert_eq!(w.broken[0].0, other);
+        // Deleting an add-on moves it to Recently deleted.
+        w.save_part(&slug, None, item("Ruby")).unwrap();
+        w.delete_addon(&slug).unwrap();
+        assert!(w.get(&slug).is_none());
+        let gone = w.deleted();
+        assert_eq!(gone.len(), 1);
+        let back = w.restore_deleted(&gone[0].path).unwrap();
+        assert_eq!(w.get(&back).unwrap().meta.items.len(), 1, "it comes back whole");
+        // Deleting a part makes a backup first.
+        w.remove_part(&back, Part::Item, "ruby").unwrap();
+        assert!(w.backups(&back).iter().any(|b| b.reason.starts_with("before deleting")));
+        let b = w.backups(&back)[0].path.clone();
+        w.restore_backup(&back, &b).unwrap();
+        assert_eq!(w.get(&back).unwrap().meta.items.len(), 1, "the backup brings the part back");
     }
 }

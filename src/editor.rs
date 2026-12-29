@@ -1331,6 +1331,10 @@ pub fn replace_model_from_file(
 ) -> Result<(Vec<String>, [u32; 2]), String> {
     let source_text = std::fs::read_to_string(source).map_err(|e| format!("Could not read model JSON: {e}"))?;
     let (_, bones, size) = content::read_geometry(&crate::project::strip_comments(&source_text))?;
+    // The old model is kept in a backup, so a bad import can be undone.
+    if let Some(root) = addon.dir.parent().and_then(|p| p.parent()) {
+        crate::safety::backup(root, &addon.dir, &addon.slug, "before model replace")?;
+    }
     let texture_bytes = if let Some(texture) = texture_source {
         let bytes = std::fs::read(texture).map_err(|e| format!("Could not read model texture: {e}"))?;
         if art::Pixels::from_png(&bytes).is_none() {
@@ -1352,9 +1356,9 @@ pub fn replace_model_from_file(
             std::fs::create_dir_all(parent).map_err(|e| format!("Could not create entity texture folder: {e}"))?;
         }
     }
-    std::fs::write(&target, encoded).map_err(|e| format!("Could not replace the model file: {e}"))?;
+    crate::safety::write_atomic(&target, encoded).map_err(|e| format!("Could not replace the model file: {e}"))?;
     if let Some(bytes) = texture_bytes {
-        std::fs::write(&texture_dest, bytes).map_err(|e| format!("Could not update model texture: {e}"))?;
+        crate::safety::write_atomic(&texture_dest, bytes).map_err(|e| format!("Could not update model texture: {e}"))?;
     }
     entity.model = "custom".into();
     entity.animate = false;
@@ -1493,7 +1497,7 @@ fn import_geometry(addon: &Addon) -> Result<Option<GeometryInfo>, String> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "model.geo.json".into());
     let dest = addon.rp_dir().join("models/entity").join(crate::project::file_safe(&name));
     std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&dest, text).map_err(|e| e.to_string())?;
+    crate::safety::write_atomic(&dest, text).map_err(|e| e.to_string())?;
     Ok(Some((id, bones, size)))
 }
 

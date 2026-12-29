@@ -18,6 +18,7 @@ mod model_templates;
 mod painter;
 mod picker;
 mod project;
+mod safety;
 mod templates;
 mod update;
 mod widgets;

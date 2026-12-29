@@ -10,6 +10,7 @@ use crate::project::{
 };
 use serde_json::Value;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 struct Pack {
@@ -39,10 +40,19 @@ fn parse_version(v: &Value) -> Option<[u32; 3]> {
     }
 }
 
-/// Unzips safely: entries that would land outside `dest` are skipped.
+/// Add-ons are small; these limits stop a broken or hostile file from filling the disk.
+const MAX_ENTRIES: usize = 50_000;
+const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
+
+/// Unzips safely: entries that would land outside `dest` are skipped, and a file that would
+/// unpack to more than 1 GB or 50 000 files is refused.
 pub fn unzip(file: &Path, dest: &Path) -> Result<()> {
     let f = fs::File::open(file).map_err(io("open file"))?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| format!("That file isn't a zip, .mcaddon or .mcpack: {e}"))?;
+    if z.len() > MAX_ENTRIES {
+        return Err(format!("That file holds {} files, more than an add-on ever needs, so it wasn't opened.", z.len()));
+    }
+    let mut total = 0u64;
     for i in 0..z.len() {
         let mut entry = z.by_index(i).map_err(io("read zip"))?;
         let Some(rel) = entry.enclosed_name() else { continue };
@@ -54,7 +64,13 @@ pub fn unzip(file: &Path, dest: &Path) -> Result<()> {
                 fs::create_dir_all(p).map_err(io("unzip"))?;
             }
             let mut w = fs::File::create(&out).map_err(io("unzip"))?;
-            std::io::copy(&mut entry, &mut w).map_err(io("unzip"))?;
+            // Count what really comes out, not what the zip claims.
+            let room = MAX_TOTAL.saturating_sub(total) + 1;
+            let n = std::io::copy(&mut (&mut entry).take(room), &mut w).map_err(io("unzip"))?;
+            total += n;
+            if total > MAX_TOTAL {
+                return Err("That file unpacks to more than 1 GB, so it wasn't opened.".into());
+            }
         }
     }
     Ok(())
@@ -309,7 +325,7 @@ mod tests {
         let src = t.path().join("src_pack");
         let bp = src.join("My Pack BP");
         fs::create_dir_all(bp.join("scripts")).unwrap();
-        fs::write(
+        crate::safety::write_atomic(
             bp.join("manifest.json"),
             r#"// made by hand
 { "format_version": 3,
@@ -320,8 +336,8 @@ mod tests {
         )
         .unwrap();
         fs::create_dir_all(bp.join("texts")).unwrap();
-        fs::write(bp.join("texts/en_US.lang"), "pack.name=Guns Plus\npack.description=Lots of guns\n").unwrap();
-        fs::write(bp.join("scripts/index.js"), "// mine").unwrap();
+        crate::safety::write_atomic(bp.join("texts/en_US.lang"), "pack.name=Guns Plus\npack.description=Lots of guns\n").unwrap();
+        crate::safety::write_atomic(bp.join("scripts/index.js"), "// mine").unwrap();
         write_json(
             &bp.join("items/pistol.json"),
             &json!({"format_version":"1.20.80","minecraft:item":{"description":{"identifier":"guns:pistol"},"components":{}}}),
@@ -351,7 +367,7 @@ mod tests {
     fn rejects_non_packs() {
         let (t, mut w) = ws();
         let junk = t.path().join("junk.txt");
-        fs::write(&junk, "hi").unwrap();
+        crate::safety::write_atomic(&junk, "hi").unwrap();
         assert!(import(&mut w, &junk).is_err());
         let empty = t.path().join("emptydir");
         fs::create_dir_all(&empty).unwrap();

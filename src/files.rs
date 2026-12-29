@@ -116,12 +116,12 @@ impl FilesView {
     fn save(&mut self, addon: &Addon) -> FilesAction {
         let Some(path) = self.path_of(addon) else { return FilesAction::None };
         if let Some(p) = &mut self.painter {
-            if let Err(e) = std::fs::write(&path, p.px.png()) {
+            if let Err(e) = crate::safety::write_atomic(&path, p.px.png()) {
                 return FilesAction::Error(format!("Couldn't save: {e}"));
             }
             p.mark_saved();
         } else {
-            if let Err(e) = std::fs::write(&path, &self.text) {
+            if let Err(e) = crate::safety::write_atomic(&path, &self.text) {
                 return FilesAction::Error(format!("Couldn't save: {e}"));
             }
             self.original = self.text.clone();
@@ -307,7 +307,7 @@ impl FilesView {
                             self.error = Some("That file already exists.".into());
                         } else {
                             let _ = std::fs::create_dir_all(full.parent().unwrap());
-                            match std::fs::write(&full, template(&clean)) {
+                            match crate::safety::write_atomic(&full, template(&clean)) {
                                 Ok(()) => {
                                     let (pack, rel) = clean.split_at(2);
                                     self.open(addon, pack, PathBuf::from(rel.trim_start_matches('/')));

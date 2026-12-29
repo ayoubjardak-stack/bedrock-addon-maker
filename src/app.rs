@@ -209,7 +209,7 @@ impl Config {
     fn save(&self) {
         let p = config_path();
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, serde_json::to_string_pretty(self).unwrap_or_default());
+        let _ = crate::safety::write_atomic(p, serde_json::to_string_pretty(self).unwrap_or_default());
     }
 }
 
@@ -236,6 +236,12 @@ enum Dialog {
     Leave(Box<Action>),
     /// The AI helper: what to make.
     Ai(String),
+    /// An add-on's backups, to bring an older copy back.
+    Backups(String),
+    /// Restore this backup? (add-on slug, backup zip, when it was made)
+    ConfirmRestore(String, PathBuf, String),
+    /// Add-ons deleted in the last 30 days.
+    Deleted,
 }
 
 /// The AI helper while it works, and what it did.
@@ -257,6 +263,9 @@ enum Action {
     DeleteNow(String),
     DeleteFolderNow(String),
     DeletePartNow(String, Part, String),
+    BackupNow(String),
+    RestoreBackup(String, PathBuf),
+    RestoreDeleted(PathBuf),
     DetachNow(String, Part, String),
     #[allow(dead_code)]
     Add(Part),
@@ -1019,6 +1028,28 @@ impl AddonMakerApp {
                         self.view = View::Home;
                     }
                 }
+                Action::BackupNow(slug) => {
+                    let r = ws.backup(&slug, "made by you").map(|_| ());
+                    self.report(ctx, r, "Backup made");
+                }
+                Action::RestoreBackup(slug, zip) => {
+                    let r = ws.restore_backup(&slug, &zip);
+                    if self.report(ctx, r, "The add-on is back to that backup. The version before it was backed up too.") {
+                        // An open editor would hold the old content.
+                        if self.current_slug().as_deref() == Some(slug.as_str()) && !matches!(self.view, View::Home) {
+                            self.view = View::Home;
+                        }
+                        self.issue_counts.remove(&slug);
+                        self.images.clear();
+                    }
+                }
+                Action::RestoreDeleted(path) => match ws.restore_deleted(&path) {
+                    Ok(slug) => {
+                        self.selected = Some(slug);
+                        self.toast(ctx, "The add-on is back", false);
+                    }
+                    Err(e) => self.toast(ctx, e, true),
+                },
                 Action::DeleteFolderNow(name) => {
                     let r = ws.delete_folder(&name);
                     self.report(ctx, r, "Folder removed. Its add-ons are back on the main screen.");
@@ -1681,6 +1712,12 @@ impl AddonMakerApp {
 
     /// The Creator screen: the items, blocks, mobs and recipes of the current add-on.
     fn creator(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        if let Some(ws) = &self.ws {
+            if !ws.broken.is_empty() {
+                ui.add_space(8.0);
+                broken_banner(ui, ws, actions);
+            }
+        }
         let Some(slug) = self.current_slug() else {
             ui.add_space(14.0);
             self.empty_state(ui, actions);
@@ -1937,6 +1974,7 @@ impl AddonMakerApp {
 
     fn manage(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Some(ws) = &self.ws else { return };
+        broken_banner(ui, ws, actions);
         if ws.addons.is_empty() {
             self.empty_state(ui, actions);
             return;
@@ -2001,6 +2039,13 @@ impl AddonMakerApp {
                 }
                 if manage_tile(ui, "Open folder", Tile::Icon(Icon::Open)).clicked() {
                     actions.push(Action::Reveal(addon.dir.clone()));
+                }
+                if manage_tile(ui, "Backups", Tile::Icon(Icon::Clock)).on_hover_text("Bring back an older copy of this add-on").clicked() {
+                    actions.push(Action::Dialog(Dialog::Backups(slug.clone())));
+                }
+                if manage_tile(ui, "Recently deleted", Tile::Icon(Icon::Trash)).on_hover_text("Bring back an add-on you deleted in the last 30 days").clicked()
+                {
+                    actions.push(Action::Dialog(Dialog::Deleted));
                 }
             });
             ui.add_space(22.0);
@@ -2188,7 +2233,7 @@ impl AddonMakerApp {
                         self.toasts.push(Toast { text: "Copied".into(), error: false, until: ui.input(|i| i.time) + 2.0 });
                     }
                     if button(ui, Look::Ghost, Some(Icon::Save), "Save as showcase.md", 0.0, 34.0).clicked() {
-                        let _ = std::fs::write(addon.dir.join("showcase.md"), &self.showcase_text);
+                        let _ = crate::safety::write_atomic(addon.dir.join("showcase.md"), &self.showcase_text);
                         if let Some(ws) = self.ws.as_mut() {
                             let r = ws.save_showcase(&pick, &self.showcase_text);
                             let ok = r.is_ok();
@@ -2575,7 +2620,7 @@ impl AddonMakerApp {
                                         // New parts: write what the painter shows, painted or not.
                                         if painter.dirty || ed.old_id.is_none() {
                                             let _ = std::fs::create_dir_all(path.parent().unwrap());
-                                            if let Err(e) = std::fs::write(path, painter.px.png()) {
+                                            if let Err(e) = crate::safety::write_atomic(path, painter.px.png()) {
                                                 tex_error = Some(e.to_string());
                                             }
                                         }
@@ -2813,7 +2858,7 @@ impl AddonMakerApp {
                     ctx,
                     "confirm_delete",
                     &format!("Delete {}?", name_of(slug)),
-                    "This removes the add-on's folder from your workspace. You can't undo it. Files you already exported stay.",
+                    "The add-on moves to Recently deleted in Manage, where you can bring it back for 30 days. Files you already exported stay.",
                     "Delete",
                 );
                 match resp {
@@ -3074,6 +3119,104 @@ impl AddonMakerApp {
                     None => {}
                 }
             }
+            Dialog::Backups(slug) => {
+                let list = self.ws.as_ref().map(|w| w.backups(slug)).unwrap_or_default();
+                let resp = modal(ctx, "backups", &format!("Backups of {}", name_of(slug)), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Fire Maker keeps a copy of this add-on before you delete a part, replace a model, restore, or let the AI change it, and now and then while you save. The newest 15 are kept.")
+                                .color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    let mut out = None;
+                    if list.is_empty() {
+                        ui.label(RichText::new("No backups yet.").color(TEXT));
+                    }
+                    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for b in &list {
+                            ui.horizontal(|ui| {
+                                let reason = if b.reason.is_empty() { "backup".to_string() } else { b.reason.clone() };
+                                ui.label(RichText::new(crate::safety::ago(b.when)).color(TEXT).strong());
+                                ui.label(RichText::new(format!("{reason} · {} KB", b.size.div_ceil(1024))).color(MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if button(ui, Look::Outline, Some(Icon::Undo), "Restore", 0.0, 30.0)
+                                        .on_hover_text("Bring the add-on back to this copy")
+                                        .clicked()
+                                    {
+                                        out = Some(Action::Dialog(Dialog::ConfirmRestore(slug.clone(), b.path.clone(), crate::safety::ago(b.when))));
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if button(ui, Look::Filled, Some(Icon::Save), "Back up now", 0.0, 34.0).clicked() {
+                            out = Some(Action::BackupNow(slug.clone()));
+                        }
+                        if button(ui, Look::Ghost, None, "Close", 90.0, 34.0).clicked() {
+                            out = Some(Action::Dialog(Dialog::None));
+                        }
+                    });
+                    out
+                });
+                if let Some(a) = resp {
+                    actions.push(a);
+                }
+            }
+            Dialog::ConfirmRestore(slug, zip, when) => {
+                let resp = confirm(
+                    ctx,
+                    "confirm_restore",
+                    &format!("Restore {} to the copy from {when}?", name_of(slug)),
+                    "Its files go back to how they were then. The add-on as it is now is backed up first, so you can change your mind.",
+                    "Restore",
+                );
+                match resp {
+                    Some(true) => {
+                        actions.push(Action::RestoreBackup(slug.clone(), zip.clone()));
+                        keep = false;
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            }
+            Dialog::Deleted => {
+                let list = self.ws.as_ref().map(|w| w.deleted()).unwrap_or_default();
+                let resp = modal(ctx, "deleted", "Recently deleted", |ui| {
+                    ui.add(egui::Label::new(RichText::new("Deleted add-ons stay here for 30 days, then they're removed for good.").color(MUTED)).wrap());
+                    ui.add_space(8.0);
+                    let mut out = None;
+                    if list.is_empty() {
+                        ui.label(RichText::new("Nothing has been deleted.").color(TEXT));
+                    }
+                    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for d in &list {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&d.name).color(TEXT).strong());
+                                ui.label(RichText::new(format!("deleted {}", crate::safety::ago(d.when))).color(MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if button(ui, Look::Outline, Some(Icon::Undo), "Bring back", 0.0, 30.0).clicked() {
+                                        out = Some(Action::RestoreDeleted(d.path.clone()));
+                                    }
+                                });
+                            });
+                            ui.separator();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if button(ui, Look::Ghost, None, "Close", 90.0, 34.0).clicked() {
+                        out = Some(Action::Dialog(Dialog::None));
+                    }
+                    out
+                });
+                if let Some(a) = resp {
+                    actions.push(a);
+                }
+            }
             Dialog::Message(title, text) => {
                 let resp = modal(ctx, "message", title, |ui| {
                     ui.add(egui::Label::new(RichText::new(text.as_str()).color(Color32::from_gray(220))).wrap());
@@ -3188,7 +3331,7 @@ impl AddonMakerApp {
                             });
                         }
                     }
-                    None
+                    None::<bool>
                 });
                 if start {
                     let text = std::mem::take(prompt);
@@ -3400,11 +3543,11 @@ fn row_frame() -> Frame {
 }
 
 /// Shows a dialog box. The closure returns Some(true) to confirm, Some(false) to cancel.
-fn modal(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui) -> Option<bool>) -> Option<bool> {
+fn modal<T>(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui) -> Option<T>) -> Option<T> {
     modal_w(ctx, id, title, 460.0, body)
 }
 
-fn modal_w(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> Option<bool>) -> Option<bool> {
+fn modal_w<T>(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui) -> Option<T>) -> Option<T> {
     egui::Modal::new(Id::unique(id))
         .frame(Frame::NONE.fill(SURFACE).corner_radius(16).inner_margin(Margin::same(22)).stroke(Stroke::new(1.0, BORDER)))
         .show(ctx, |ui| {
@@ -3414,6 +3557,26 @@ fn modal_w(ctx: &egui::Context, id: &str, title: &str, width: f32, body: impl Fn
             body(ui)
         })
         .inner
+}
+
+/// Says which add-on folders couldn't be read, instead of hiding them, and how to fix them.
+fn broken_banner(ui: &mut Ui, ws: &Workspace, actions: &mut Vec<Action>) {
+    for (slug, why) in &ws.broken {
+        Frame::NONE.fill(Color32::from_rgb(60, 32, 30)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("The add-on in the folder \"{slug}\" couldn't be opened.")).color(TEXT).strong());
+            ui.label(RichText::new(why).color(MUTED).size(12.5));
+            ui.horizontal(|ui| {
+                if !ws.backups(slug).is_empty() && button(ui, Look::Outline, Some(Icon::Undo), "Restore a backup", 0.0, 30.0).clicked() {
+                    actions.push(Action::Dialog(Dialog::Backups(slug.clone())));
+                }
+                if button(ui, Look::Ghost, Some(Icon::Open), "Open its folder", 0.0, 30.0).clicked() {
+                    actions.push(Action::Reveal(ws.root.join("addons").join(slug)));
+                }
+            });
+        });
+        ui.add_space(8.0);
+    }
 }
 
 /// A Creator tile for one part of the add-on: its texture and name.
@@ -3567,6 +3730,9 @@ fn card_menu(ui: &mut Ui, a: &Addon, folders: &[String], actions: &mut Vec<Actio
                 }
             }
         });
+    }
+    if ui.button("Backups").clicked() {
+        actions.push(Action::Dialog(Dialog::Backups(a.slug.clone())));
     }
     ui.separator();
     if ui.button(RichText::new("Delete").color(DANGER)).clicked() {

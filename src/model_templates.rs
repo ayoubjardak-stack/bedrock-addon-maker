@@ -455,7 +455,7 @@ pub fn save_user_template(root: &Path, geometry_source: &Path, texture_source: O
         target = dir.join(format!("{base}_{n}.geo.json"));
         n += 1;
     }
-    std::fs::write(&target, text).map_err(|e| format!("Could not save your template: {e}"))?;
+    crate::safety::write_atomic(&target, text).map_err(|e| format!("Could not save your template: {e}"))?;
     if let Some(png) = texture_source {
         let tex = target.with_extension("png");
         std::fs::copy(png, tex).map_err(|e| format!("Model saved, but its texture could not be copied: {e}"))?;
@@ -477,7 +477,7 @@ pub fn install_user_template(addon: &Addon, entity: &mut EntityDef, source: &Pat
     }
     let model_dir = addon.rp_dir().join("models/entity");
     std::fs::create_dir_all(&model_dir).map_err(|e| e.to_string())?;
-    std::fs::write(model_dir.join(format!("{namespace}_{id}.geo.json")), serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?)
+    crate::safety::write_atomic(model_dir.join(format!("{namespace}_{id}.geo.json")), serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Could not copy model into the add-on: {e}"))?;
     let tex_dir = addon.rp_dir().join("textures/entity");
     std::fs::create_dir_all(&tex_dir).map_err(|e| e.to_string())?;
@@ -486,7 +486,7 @@ pub fn install_user_template(addon: &Addon, entity: &mut EntityDef, source: &Pat
     if source_tex.is_file() {
         std::fs::copy(source_tex, &dest).map_err(|e| format!("Could not copy template texture: {e}"))?;
     } else {
-        std::fs::write(&dest, texture_for("robot").png()).map_err(|e| format!("Could not create model texture: {e}"))?;
+        crate::safety::write_atomic(&dest, texture_for("robot").png()).map_err(|e| format!("Could not create model texture: {e}"))?;
     }
     entity.model = "custom".into();
     entity.geometry = geometry_id;
@@ -501,11 +501,12 @@ pub fn install_preset(addon: &Addon, entity: &mut EntityDef, key: &str) -> Resul
     let value = geometry_json(namespace, &id, key)?;
     let model_dir = addon.rp_dir().join("models/entity");
     std::fs::create_dir_all(&model_dir).map_err(|e| e.to_string())?;
-    std::fs::write(model_dir.join(format!("{namespace}_{id}.geo.json")), serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?)
+    crate::safety::write_atomic(model_dir.join(format!("{namespace}_{id}.geo.json")), serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Could not write model geometry: {e}"))?;
     let tex_dir = addon.rp_dir().join("textures/entity");
     std::fs::create_dir_all(&tex_dir).map_err(|e| e.to_string())?;
-    std::fs::write(tex_dir.join(format!("{namespace}_{id}.png")), texture_for(key).png()).map_err(|e| format!("Could not write model texture: {e}"))?;
+    crate::safety::write_atomic(tex_dir.join(format!("{namespace}_{id}.png")), texture_for(key).png())
+        .map_err(|e| format!("Could not write model texture: {e}"))?;
     entity.model = "custom".into();
     entity.geometry = geometry_id;
     entity.animate = false;
@@ -575,8 +576,8 @@ mod tests {
         let source = source_dir.path().join("my_car.geo.json");
         let texture = source_dir.path().join("my_car.png");
         let geometry = geometry_json("sample", "car", "car").unwrap();
-        std::fs::write(&source, serde_json::to_vec_pretty(&geometry).unwrap()).unwrap();
-        std::fs::write(&texture, texture_for("car").png()).unwrap();
+        crate::safety::write_atomic(&source, serde_json::to_vec_pretty(&geometry).unwrap()).unwrap();
+        crate::safety::write_atomic(&texture, texture_for("car").png()).unwrap();
 
         let saved = save_user_template(root.path(), &source, Some(&texture)).unwrap();
         let templates = list_user_templates(root.path());
@@ -598,7 +599,7 @@ mod look {
             let g = super::geometry_json("t", "m", p.key).unwrap();
             let model = crate::geo::parse(&g).unwrap();
             let tex = super::texture_for(p.key);
-            std::fs::write(format!("/tmp/models/{}_tex.png", p.key), tex.png()).unwrap();
+            crate::safety::write_atomic(format!("/tmp/models/{}_tex.png", p.key), tex.png()).unwrap();
             for (i, (yaw, pitch)) in [(0.7f32, 0.35f32), (2.6, 0.35), (-1.2, 0.35), (0.0, 1.4)].iter().enumerate() {
                 let px = crate::geo::render(
                     &model,
@@ -608,9 +609,9 @@ mod look {
                     crate::geo::View { yaw: *yaw, pitch: *pitch, zoom: 1.0 },
                     &crate::geo::Options { ss: 2, floor: true, background: [22, 26, 32, 255], tight: false },
                 );
-                std::fs::write(format!("/tmp/models/{}_{i}.png", p.key), px.png()).unwrap();
+                crate::safety::write_atomic(format!("/tmp/models/{}_{i}.png", p.key), px.png()).unwrap();
             }
-            std::fs::write(format!("/tmp/models/{}_icon.png", p.key), super::preview_icon(p.key).png()).unwrap();
+            crate::safety::write_atomic(format!("/tmp/models/{}_icon.png", p.key), super::preview_icon(p.key).png()).unwrap();
         }
     }
 }

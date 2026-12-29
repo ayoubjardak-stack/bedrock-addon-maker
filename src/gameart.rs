@@ -251,7 +251,7 @@ pub fn add_to_library(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<P
         path = dir.join(format!("{base} {n}.png"));
         n += 1;
     }
-    std::fs::write(&path, bytes)?;
+    crate::safety::write_atomic(&path, bytes)?;
     Ok(path)
 }
 
@@ -362,14 +362,17 @@ mod tests {
         std::fs::create_dir_all(v.join("blocks")).unwrap();
         let png = crate::art::item_placeholder_png("x");
         for n in ["diamond", "apple_golden", "stick"] {
-            std::fs::write(v.join("items").join(format!("{n}.png")), &png).unwrap();
+            crate::safety::write_atomic(v.join("items").join(format!("{n}.png")), &png).unwrap();
         }
-        std::fs::write(v.join("items/totem.png"), &png).unwrap();
-        std::fs::write(v.join("blocks/log_oak.png"), &png).unwrap();
-        std::fs::write(v.join("blocks/glass.png"), &png).unwrap();
+        crate::safety::write_atomic(v.join("items/totem.png"), &png).unwrap();
+        crate::safety::write_atomic(v.join("blocks/log_oak.png"), &png).unwrap();
+        crate::safety::write_atomic(v.join("blocks/glass.png"), &png).unwrap();
         // A comment, like the game's own files have.
-        std::fs::write(v.join("item_texture.json"), "// made up\n{ \"texture_data\": { \"totem_of_undying\": { \"textures\": \"textures/items/totem\" } } }")
-            .unwrap();
+        crate::safety::write_atomic(
+            v.join("item_texture.json"),
+            "// made up\n{ \"texture_data\": { \"totem_of_undying\": { \"textures\": \"textures/items/totem\" } } }",
+        )
+        .unwrap();
         t
     }
 
@@ -388,8 +391,8 @@ mod tests {
         let outer = tempfile::tempdir().unwrap();
         let pack = outer.path().join("bedrock-samples-main/resource_pack/textures");
         std::fs::create_dir_all(pack.join("items")).unwrap();
-        std::fs::write(pack.join("items/diamond.png"), crate::art::item_placeholder_png("d")).unwrap();
-        std::fs::write(pack.join("item_texture.json"), "{\"texture_data\":{}}").unwrap();
+        crate::safety::write_atomic(pack.join("items/diamond.png"), crate::art::item_placeholder_png("d")).unwrap();
+        crate::safety::write_atomic(pack.join("item_texture.json"), "{\"texture_data\":{}}").unwrap();
         assert!(GameArt::open(outer.path()).is_some(), "found two folders down");
         let (_, report) = GameArt::find_with_report(Some(Path::new("/nonexistent-folder")));
         assert!(report[0].contains("not there"));
