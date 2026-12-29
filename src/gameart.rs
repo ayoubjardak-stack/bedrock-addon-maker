@@ -194,6 +194,23 @@ impl GameArt {
         (None, report)
     }
 
+    /// Where a picture of the game sits inside its resource pack, like "textures/items/iron_sword",
+    /// which is how an add-on can point at it.
+    pub fn rel_of(&self, png: &Path) -> Option<String> {
+        let rel = png.strip_prefix(&self.root).ok()?;
+        let s = rel.with_extension("").to_string_lossy().replace('\\', "/");
+        s.starts_with("textures/").then_some(s)
+    }
+
+    /// The png of a picture given as such a place, when the game on this PC has it.
+    pub fn file(&self, rel: &str) -> Option<PathBuf> {
+        if rel.contains("..") || !rel.starts_with("textures/") {
+            return None;
+        }
+        let p = self.root.join(format!("{rel}.png"));
+        p.is_file().then_some(p)
+    }
+
     pub fn item_count(&self) -> usize {
         self.items.len()
     }
@@ -348,6 +365,11 @@ pub fn start_search(picked: Option<PathBuf>) {
 /// Forgets loaded pictures, after the game folder or an add-on's textures changed.
 pub fn forget_icons() {
     store().cache.clear();
+}
+
+/// The png on this PC of a game picture an add-on points at, like "textures/items/iron_sword".
+pub fn resolve(rel: &str) -> Option<PathBuf> {
+    store().game.as_ref()?.file(rel)
 }
 
 #[cfg(test)]

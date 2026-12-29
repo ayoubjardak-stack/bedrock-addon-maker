@@ -144,7 +144,8 @@ pub fn check(a: &Addon) -> Vec<Issue> {
                 out.push(err(format!("{} {}: {e}", part.name(), def.id())));
             }
             for (label, p) in a.textures_of(&def) {
-                if !p.exists() {
+                // Pointing at the game's own picture is fine: Minecraft has it.
+                if !p.exists() && crate::project::game_ref(&def, &label).is_none() {
                     out.push(warn(format!("{} {} has no {} texture.", part.name(), def.id(), label.to_lowercase())));
                 }
             }

@@ -53,7 +53,7 @@ fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(def: T, settings: Op
     serde_json::from_value(v).map_err(|e| format!("A setting has the wrong type: {e}"))
 }
 
-fn b64(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn b64(s: &str) -> Result<Vec<u8>, String> {
     let s = s.trim();
     let s = s.split_once("base64,").map(|x| x.1).unwrap_or(s);
     let mut out = vec![];
@@ -655,6 +655,12 @@ impl Server {
                 };
                 std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
                 crate::safety::write_atomic(&path, png).map_err(|e| e.to_string())?;
+                // It has a picture of its own now, so it stops pointing at the game's.
+                if crate::project::game_ref(&def, &label).is_some() {
+                    let mut def = def.clone();
+                    crate::project::clear_game_ref(&mut def, &label);
+                    self.ws.save_part(&slug, Some(id), def)?;
+                }
                 Ok(json!({ "texture": label, "file": path.display().to_string() }))
             }
             "add_tick_function" => {
@@ -846,6 +852,7 @@ impl Server {
                         .ok_or_else(|| format!("No texture \"{l}\". It has: {:?}", paths.iter().map(|p| &p.0).collect::<Vec<_>>()))?,
                     None => paths.first().cloned().ok_or("This part has no texture.")?,
                 };
+                let path = addon.picture_path(&def, &label).unwrap_or(path);
                 let bytes = std::fs::read(&path).map_err(|_| "That texture file doesn't exist yet.".to_string())?;
                 let px = crate::art::Pixels::from_png(&bytes).ok_or("That texture isn't a png the app can read.")?;
                 let mut out = texture_text(&px)?;

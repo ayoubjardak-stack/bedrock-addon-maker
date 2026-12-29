@@ -56,6 +56,39 @@ pub fn load_script(name: &str, compact: &str) -> String {
     )
 }
 
+/// Base64 for a data address. Kept here so no extra library is needed.
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// A script for the Blockbench page that waits until the model is open, then adds its
+/// texture (a png), so the model shows painted instead of in plain colours. Blockbench's web
+/// version can't find a model's texture on its own, because it can't look in the add-on's folder.
+pub fn texture_script(name: &str, png: &[u8]) -> String {
+    let name = serde_json::to_string(&clean_name(name)).unwrap_or_else(|_| "\"texture.png\"".into());
+    let url = format!("\"data:image/png;base64,{}\"", base64(png));
+    format!(
+        "(function(){{var tries=0;\
+         (function go(){{var ready=window.Blockbench&&Blockbench.setup_successful&&window.Project&&window.Texture&&window.Cube&&Cube.all&&Cube.all.length>0;\
+         if(!ready){{if(tries++<600){{setTimeout(go,100);}}return;}}\
+         if(Texture.all&&Texture.all.length>0){{return;}}\
+         var t=new Texture({{name:{name}}}).fromDataURL({url}).add(false);\
+         if(t&&t.setAsDefaultTexture){{t.setAsDefaultTexture();}}\
+         if(t&&t.uuid){{Cube.all.forEach(function(c){{for(var k in (c.faces||{{}})){{if(!c.faces[k].texture){{c.faces[k].texture=t.uuid;}}}}}});}}\
+         setTimeout(function(){{if(window.Canvas&&Canvas.updateAllFaces){{Canvas.updateAllFaces();}}}},400);}})();}})();"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +122,17 @@ mod tests {
     }
 
     #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        let png = crate::art::Pixels::new(4, 4).png();
+        assert_eq!(crate::mcp::b64(&base64(&png)).unwrap(), png);
+    }
+
+    #[test]
     fn huge_models_use_the_script() {
         let big = format!("{{\"a\":\"{}\"}}", "x".repeat(MAX_ADDRESS));
         assert!(address("big.json", &big).is_none());
@@ -108,5 +152,9 @@ mod dump {
         std::fs::write("/tmp/bb_pretty.json", &pretty).unwrap();
         let url = super::address("car.geo.json", &super::compact_model(&pretty).unwrap()).unwrap();
         std::fs::write("/tmp/bb_url.txt", url).unwrap();
+        let png = crate::model_templates::texture_for("car").png();
+        std::fs::write("/tmp/bb_texture.png", &png).unwrap();
+        std::fs::write("/tmp/bb_texture_script.js", super::texture_script("car.png", &png)).unwrap();
+        std::fs::write("/tmp/bb_load_script.js", super::load_script("car.geo.json", &super::compact_model(&pretty).unwrap())).unwrap();
     }
 }

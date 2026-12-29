@@ -101,6 +101,8 @@ pub fn make(form: &SetForm, ns: &str) -> Result<MadeSet, String> {
     }
     let ore = form.ore.then(|| {
         let mut b = crate::picker::block("ore");
+        // The ore gets its own picture in the material's colour, not the game's diamond ore.
+        b.game_textures.clear();
         b.display_name = format!("{name} Ore");
         b.id = identifier(&b.display_name);
         b.drops = "item".into();

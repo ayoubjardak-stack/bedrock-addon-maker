@@ -185,6 +185,12 @@ fn leak(s: String) -> &'static str {
 }
 
 pub fn item(make: &Make, tier: &str) -> Option<ItemDef> {
+    let mut it = item_from_template(make, tier)?;
+    use_game_pictures(&mut it, make);
+    Some(it)
+}
+
+fn item_from_template(make: &Make, tier: &str) -> Option<ItemDef> {
     Some(match make {
         Make::ArmorPiece(k, t) => templates::build(k, t),
         Make::Item(k) => {
@@ -256,7 +262,14 @@ pub fn item(make: &Make, tier: &str) -> Option<ItemDef> {
 
 /// The four pieces of a full armor set.
 pub fn armor_set(tier: &str) -> Vec<ItemDef> {
-    ["helmet", "chestplate", "leggings", "boots"].iter().map(|k| templates::build(k, tier)).collect()
+    ["helmet", "chestplate", "leggings", "boots"]
+        .iter()
+        .map(|k| {
+            let mut it = templates::build(k, tier);
+            use_game_pictures(&mut it, &Make::Item(k));
+            it
+        })
+        .collect()
 }
 
 pub fn block(look: &str) -> BlockDef {
@@ -315,6 +328,7 @@ pub fn block(look: &str) -> BlockDef {
         }
         _ => b.display_name = "Block".into(),
     }
+    b.game_textures = block_game_textures(look, b.top_bottom);
     b
 }
 
@@ -653,6 +667,65 @@ pub fn game_names(make: &Make, tier: &str) -> Vec<String> {
     }
 }
 
+/// Where the first of these game pictures sits in the game's resource pack, if this PC has it.
+fn game_rel(names: &[String]) -> Option<String> {
+    let s = crate::gameart::store();
+    let game = s.game.as_ref()?;
+    game.rel_of(&game_path(game, names)?)
+}
+
+/// Points a new item at the game's own pictures (icon, and armor as worn) where its tile shows
+/// one, so the editor and the game show the same picture the tile did. Nothing is copied:
+/// Minecraft finds these in its own resource pack.
+pub fn use_game_pictures(it: &mut ItemDef, make: &Make) {
+    if it.tier == "custom" || !it.color.is_empty() {
+        return;
+    }
+    if let Some(rel) = game_rel(&game_names(make, &it.tier)) {
+        if crate::gameart::resolve(&rel).and_then(|p| first_square(&p)).is_some_and(|px| px.w == 16) {
+            it.game_texture = rel;
+        }
+    }
+    if !it.armor_slot.is_empty() {
+        let layer = match it.tier.as_str() {
+            "chain" => "chain",
+            "iron" => "iron",
+            "gold" => "gold",
+            "diamond" => "diamond",
+            "netherite" => "netherite",
+            _ => "",
+        };
+        if !layer.is_empty() {
+            let rel = format!("textures/models/armor/{layer}_{}", if it.armor_slot == "legs" { 2 } else { 1 });
+            let ok = crate::gameart::resolve(&rel).and_then(|p| Pixels::from_png(&std::fs::read(p).ok()?)).is_some_and(|px| px.w == 64 && px.h == 32);
+            if ok {
+                it.game_worn = rel;
+            }
+        }
+    }
+}
+
+/// The game's pictures for a block template's faces, in the order of its texture keys.
+fn block_game_textures(look: &str, top_bottom: bool) -> Vec<String> {
+    let (side, top, bottom): (&[&str], &[&str], &[&str]) = match look {
+        "block" => (&["grass_side_carried", "grass_side"], &["grass_carried"], &["dirt"]),
+        "log" => (&["log_oak"], &["log_oak_top"], &["log_oak_top"]),
+        "glass" => (&["glass"], &["glass"], &["glass"]),
+        "leaves" => (&["leaves_oak_carried", "leaves_oak_opaque"], &["leaves_oak_carried", "leaves_oak_opaque"], &["leaves_oak_carried", "leaves_oak_opaque"]),
+        "ice" => (&["ice"], &["ice"], &["ice"]),
+        "ore" => (&["diamond_ore"], &["diamond_ore"], &["diamond_ore"]),
+        "glowing" => (&["glowstone"], &["glowstone"], &["glowstone"]),
+        _ => return vec![],
+    };
+    let rel = |l: &[&str]| game_rel(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    let v = if top_bottom { vec![rel(side), rel(top), rel(bottom)] } else { vec![rel(side)] };
+    if v.iter().all(|s| s.is_empty()) {
+        vec![]
+    } else {
+        v
+    }
+}
+
 /// A picture from the game on this PC, made 16 × 16 or kept at its own size when it's square.
 fn game_pixels(names: &[String]) -> Option<Pixels> {
     if names.is_empty() {
@@ -786,6 +859,65 @@ mod tests {
         // Nothing in the game looks like a dagger, so the app's own drawing stays.
         assert_eq!(find(Make::Item("dagger"), "iron"), None);
         assert!(first_square(&items.join("mace.png")).is_some());
+    }
+
+    /// A template that shows the game's picture on its tile opens with that picture, and the
+    /// add-on points at it instead of copying it, until the picture is painted on.
+    #[test]
+    fn templates_use_the_games_picture_everywhere_until_painted() {
+        let t = tempfile::tempdir().unwrap();
+        let rp = t.path().join("resource_pack");
+        for d in ["textures/items", "textures/blocks", "textures/models/armor"] {
+            std::fs::create_dir_all(rp.join(d)).unwrap();
+        }
+        std::fs::write(rp.join("textures/item_texture.json"), "{\"texture_data\":{}}").unwrap();
+        let sword = crate::art::item_placeholder_png("iron_sword");
+        std::fs::write(rp.join("textures/items/iron_sword.png"), &sword).unwrap();
+        std::fs::write(rp.join("textures/items/iron_helmet.png"), crate::art::item_placeholder_png("iron_helmet")).unwrap();
+        std::fs::write(rp.join("textures/models/armor/iron_1.png"), Pixels::new(64, 32).png()).unwrap();
+        std::fs::write(rp.join("textures/blocks/glass.png"), Pixels::new(16, 16).png()).unwrap();
+        let before = crate::gameart::store().game.take();
+        crate::gameart::store().game = crate::gameart::GameArt::open(t.path());
+
+        let mut it = item(&Make::Item("sword"), "iron").unwrap();
+        it.id = "steel_sword".into();
+        let mut helmet = item(&Make::Item("helmet"), "iron").unwrap();
+        helmet.id = "steel_helmet".into();
+        let custom = item(&Make::Item("sword"), "custom").unwrap();
+        let mut glass = block("glass");
+        glass.id = "clear_glass".into();
+        crate::gameart::store().game = before;
+
+        assert_eq!(it.game_texture, "textures/items/iron_sword");
+        assert_eq!(helmet.game_worn, "textures/models/armor/iron_1");
+        assert!(custom.game_texture.is_empty(), "a custom material keeps its drawing");
+        assert_eq!(glass.game_textures, vec!["textures/blocks/glass".to_string()]);
+
+        // In the add-on: the texture list points at the game's picture and no copy is made.
+        let (_d, mut w) = crate::project::tests::ws();
+        let slug = w.create_addon(&crate::project::tests::new("Pics")).unwrap();
+        w.save_part(&slug, None, crate::project::PartDef::Item(it.clone())).unwrap();
+        w.save_part(&slug, None, crate::project::PartDef::Item(helmet.clone())).unwrap();
+        w.save_part(&slug, None, crate::project::PartDef::Block(glass.clone())).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        let ns = &a.meta.namespace;
+        let list = crate::project::read_json(&a.rp_dir().join("textures/item_texture.json")).unwrap();
+        assert_eq!(list["texture_data"][format!("{ns}_{}", it.id)]["textures"], "textures/items/iron_sword");
+        assert!(!a.rp_dir().join(format!("textures/items/{ns}_{}.png", it.id)).exists(), "no copy of the game's picture");
+        let terrain = crate::project::read_json(&a.rp_dir().join("textures/terrain_texture.json")).unwrap();
+        assert_eq!(terrain["texture_data"][format!("{ns}_{}", glass.id)]["textures"], "textures/blocks/glass");
+        let att = crate::project::read_json(&a.rp_dir().join(format!("attachables/{}.json", helmet.id))).unwrap();
+        assert_eq!(att["minecraft:attachable"]["description"]["textures"]["default"], "textures/models/armor/iron_1");
+        assert!(crate::check::check(&a).iter().all(|i| !i.text.contains("texture")), "{:?}", crate::check::check(&a));
+
+        // Painted on: it gets a picture of its own.
+        let mut def = crate::project::PartDef::Item(it.clone());
+        crate::project::clear_game_ref(&mut def, "Texture");
+        w.save_part(&slug, Some(&it.id), def).unwrap();
+        let a = w.get(&slug).unwrap();
+        let list = crate::project::read_json(&a.rp_dir().join("textures/item_texture.json")).unwrap();
+        assert_eq!(list["texture_data"][format!("{ns}_{}", it.id)]["textures"], format!("textures/items/{ns}_{}", it.id));
+        assert!(a.rp_dir().join(format!("textures/items/{ns}_{}.png", it.id)).exists());
     }
 
     #[test]

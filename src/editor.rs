@@ -253,7 +253,15 @@ impl PartEditor {
             } else {
                 saved_paths.iter().find(|(l, _)| l == label).and_then(|(_, p)| std::fs::read(p).ok()).and_then(|b| PixelPainter::from_png(&b))
             };
-            let mut painter = from_file.unwrap_or_else(|| PixelPainter::new(placeholder(&self.draft, label)));
+            // A texture that still points at the game's picture opens with that picture, as its
+            // tile on the Select item screen showed.
+            let from_game = || {
+                crate::project::game_ref(&self.draft, label)
+                    .and_then(|rel| crate::gameart::resolve(&rel))
+                    .and_then(|p| std::fs::read(p).ok())
+                    .and_then(|b| PixelPainter::from_png(&b))
+            };
+            let mut painter = from_game().or(from_file).unwrap_or_else(|| PixelPainter::new(placeholder(&self.draft, label)));
             if let PartDef::Entity(_) = &self.draft {
                 let [w, h] = self.geo_size;
                 painter.resize(w as usize, h as usize);
@@ -364,16 +372,27 @@ impl PartEditor {
                                 }
                             }
                         }
-                        if button(ui, Look::Ghost, None, "Reset", 0.0, 32.0).on_hover_text("Go back to the generated texture").clicked() {
+                        if button(ui, Look::Ghost, None, "Reset", 0.0, 32.0).on_hover_text("Go back to the starting picture").clicked() {
                             let label = self.painters[self.right_tab].0.clone();
-                            let mut px = placeholder(&self.draft, &label);
-                            if let PartDef::Entity(_) = &self.draft {
-                                let [w, h] = self.geo_size;
-                                let mut p = PixelPainter::new(px);
-                                p.resize(w as usize, h as usize);
-                                px = p.px;
+                            // Back to the game's own picture, when the part still points at it.
+                            let game = crate::project::game_ref(&self.draft, &label)
+                                .and_then(|rel| crate::gameart::resolve(&rel))
+                                .and_then(|p| std::fs::read(p).ok())
+                                .and_then(|b| art::Pixels::from_png(&b));
+                            if let Some(px) = game {
+                                let painter = &mut self.painters[self.right_tab].1;
+                                painter.replace_with(px);
+                                painter.mark_saved();
+                            } else {
+                                let mut px = placeholder(&self.draft, &label);
+                                if let PartDef::Entity(_) = &self.draft {
+                                    let [w, h] = self.geo_size;
+                                    let mut p = PixelPainter::new(px);
+                                    p.resize(w as usize, h as usize);
+                                    px = p.px;
+                                }
+                                self.painters[self.right_tab].1.replace_with(px);
                             }
-                            self.painters[self.right_tab].1.replace_with(px);
                         }
                         if matches!(self.draft, PartDef::Item(_) | PartDef::Block(_)) && self.painters[self.right_tab].0 != "Worn" {
                             let p = &mut self.painters[self.right_tab].1;

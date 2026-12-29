@@ -114,17 +114,19 @@ fn minecraft_ui_texture(icon: Icon) -> Option<&'static str> {
         Icon::Menu | Icon::Search | Icon::Open => "spyglass",
         Icon::Export | Icon::Folder | Icon::FolderPlus => "bundle",
         Icon::Filter | Icon::List => "hopper",
-        Icon::Grid | Icon::Plus | Icon::Check => "emerald",
+        Icon::Grid | Icon::Plus => "emerald",
         Icon::Gear | Icon::Clock => "clock_item",
         Icon::Settings => "compass_item",
         Icon::FilePlus | Icon::Import | Icon::Save => "book_writable",
-        Icon::Trash | Icon::Eraser => "sponge",
+        Icon::Trash => "sponge",
         Icon::Back | Icon::Up => "arrow",
-        Icon::Pencil | Icon::Dropper => "brush",
         Icon::Bucket => "bucket_empty",
-        Icon::Undo | Icon::Redo | Icon::Mirror => "book_normal",
         Icon::Download | Icon::Code => "paper",
         Icon::Sparkle => "amethyst_shard",
+        // The painter's tools and the check mark keep their own drawings: the game has no
+        // picture for each of them, and sharing one made pencil and colour picker, or undo,
+        // redo and mirror, look the same.
+        Icon::Pencil | Icon::Dropper | Icon::Eraser | Icon::Undo | Icon::Redo | Icon::Mirror | Icon::Check => return None,
     })
 }
 
@@ -723,9 +725,10 @@ pub fn card(ui: &mut Ui, title: &str, tip: &str, toggle: Option<&mut bool>, body
     let w = ui.available_width();
     let open = toggle.as_ref().map(|t| **t).unwrap_or(true);
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::Frame::NONE
-        .fill(card_head())
-        .corner_radius(CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } })
+    // The backgrounds are painted once both parts are laid out, at the wider of the two widths,
+    // so a long row inside can't leave the header narrower than the card under it.
+    let head_bg = ui.painter().add(Shape::Noop);
+    let head = egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(w - 32.0);
@@ -741,16 +744,31 @@ pub fn card(ui: &mut Ui, title: &str, tip: &str, toggle: Option<&mut bool>, body
                     });
                 }
             });
-        });
+        })
+        .response
+        .rect;
+    let mut right = head.right();
+    let mut body_rect = None;
     if open {
-        egui::Frame::NONE.fill(CARD_BODY).corner_radius(CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }).inner_margin(egui::Margin::symmetric(16, 12)).show(
-            ui,
-            |ui| {
+        let body_bg = ui.painter().add(Shape::Noop);
+        let r = egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(16, 12))
+            .show(ui, |ui| {
                 ui.set_width(w - 32.0);
                 ui.spacing_mut().item_spacing.y = 10.0;
                 body(ui);
-            },
-        );
+            })
+            .response
+            .rect;
+        right = right.max(r.right());
+        body_rect = Some((body_bg, r));
+    }
+    let head_radius = CornerRadius { nw: 14, ne: 14, sw: if open { 0 } else { 14 }, se: if open { 0 } else { 14 } };
+    let head_full = Rect::from_min_max(head.min, pos2(right, head.max.y));
+    ui.painter().set(head_bg, egui::epaint::RectShape::filled(head_full, head_radius, card_head()));
+    if let Some((idx, r)) = body_rect {
+        let full = Rect::from_min_max(pos2(head.left(), r.top()), pos2(right, r.bottom()));
+        ui.painter().set(idx, egui::epaint::RectShape::filled(full, CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, CARD_BODY));
     }
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.add_space(10.0);

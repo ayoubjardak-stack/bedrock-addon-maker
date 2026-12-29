@@ -54,6 +54,13 @@ pub struct ItemDef {
     pub tier: String,
     /// Colour of a custom material, like "#d63031", for its drawn textures. "" uses the default.
     pub color: String,
+    /// The game's own picture this item uses, like "textures/items/iron_sword", while it hasn't
+    /// been painted on. Minecraft finds it in its own resource pack, so nothing is copied.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub game_texture: String,
+    /// The same for the armor as worn, like "textures/models/armor/iron_1".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub game_worn: String,
     /// Mines faster with: "", pickaxe, axe, shovel, hoe, paxel, sword or shears.
     pub tool: String,
     pub dig_speed: f32,
@@ -148,6 +155,8 @@ impl Default for ItemDef {
             template: String::new(),
             tier: String::new(),
             color: String::new(),
+            game_texture: String::new(),
+            game_worn: String::new(),
             tool: String::new(),
             dig_speed: 6.0,
             weapon: false,
@@ -430,7 +439,7 @@ pub fn armor_attachable_json(ns: &str, it: &ItemDef) -> Option<Value> {
                 "identifier": format!("{ns}:{}", it.id),
                 "materials": { "default": "armor", "enchanted": "armor_enchanted" },
                 "textures": {
-                    "default": format!("textures/models/armor/{ns}_{}", it.id),
+                    "default": if it.game_worn.is_empty() { format!("textures/models/armor/{ns}_{}", it.id) } else { it.game_worn.clone() },
                     "enchanted": "textures/misc/enchanted_item_glint"
                 },
                 "geometry": { "default": geo },
@@ -472,6 +481,10 @@ pub struct BlockDef {
     pub drop_max: u32,
     /// Starting texture style from the Select item screen: log, glass, leaves, ice, ore, glowing.
     pub look: String,
+    /// The game's own pictures used for each of `texture_keys` that hasn't been painted on,
+    /// like "textures/blocks/glass"; "" for one that has its own picture.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub game_textures: Vec<String>,
     pub extra: String,
 }
 
@@ -496,6 +509,7 @@ impl Default for BlockDef {
             drop_min: 1,
             drop_max: 1,
             look: String::new(),
+            game_textures: vec![],
             extra: String::new(),
         }
     }

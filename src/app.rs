@@ -1053,7 +1053,9 @@ impl AddonMakerApp {
         }
     }
 
-    fn load_blockbench_model(&mut self, path: &Path, ctx: &egui::Context) {
+    /// Opens a model in the Blockbench panel. `texture` is the picture from the Skin tab, as it
+    /// is now (painting not saved yet included), sent along so the model doesn't show blank.
+    fn load_blockbench_model(&mut self, path: &Path, texture: Option<Vec<u8>>, ctx: &egui::Context) {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) => {
@@ -1071,10 +1073,16 @@ impl AddonMakerApp {
         };
         // Small models go in the address, which Blockbench reads when it starts.
         // Big ones are handed to the page once it has loaded.
-        let (address, script) = match crate::blockbench::address(name, &compact) {
+        let (address, mut script) = match crate::blockbench::address(name, &compact) {
             Some(a) => (a, None),
             None => (crate::blockbench::HOME.to_string(), Some(crate::blockbench::load_script(name, &compact))),
         };
+        // The texture always goes by script: in the address it would make it far too long.
+        if let Some(png) = texture {
+            let tex_name = format!("{}.png", name.trim_end_matches(".json").trim_end_matches(".geo"));
+            let add = crate::blockbench::texture_script(&tex_name, &png);
+            script = Some(script.map(|s| s + &add).unwrap_or(add));
+        }
         let url = match egui_webview::Url::parse(&address) {
             Ok(url) => url,
             Err(error) => {
@@ -1809,7 +1817,7 @@ impl AddonMakerApp {
                         ui.add_space(4.0);
                         ui.label(RichText::new(format!("{} ({})", part.plural(), defs.len())).size(12.5).color(MUTED).strong());
                         for def in defs {
-                            let tex = addon.textures_of(&def).first().and_then(|(_, p)| self.image(ui.ctx(), p));
+                            let tex = addon.first_picture(&def).and_then(|p| self.image(ui.ctx(), &p));
                             if part_row(ui, &def, tex.as_ref().map(|t| t.id()), &ns) {
                                 actions.push(Action::Edit(slug.clone(), part, def.id().to_string()));
                             }
@@ -2084,11 +2092,11 @@ impl AddonMakerApp {
                         match d {
                             PartDef::Recipe(_) => (Some(recipe_pic), full),
                             PartDef::Entity(_) => {
-                                let t = addon.textures_of(d).first().and_then(|(_, p)| self.image(ui.ctx(), p)).map(|t| t.id());
+                                let t = addon.first_picture(d).and_then(|p| self.image(ui.ctx(), &p)).map(|t| t.id());
                                 // The face of the built-in model's skin.
                                 (t, Rect::from_min_max(pos2(8.0 / 64.0, 32.0 / 64.0), pos2(16.0 / 64.0, 40.0 / 64.0)))
                             }
-                            _ => (addon.textures_of(d).first().and_then(|(_, p)| self.image(ui.ctx(), p)).map(|t| t.id()), full),
+                            _ => (addon.first_picture(d).and_then(|p| self.image(ui.ctx(), &p)).map(|t| t.id()), full),
                         }
                     })
                     .collect()
@@ -2876,7 +2884,7 @@ impl AddonMakerApp {
                 .parts(Part::Item)
                 .into_iter()
                 .chain(addon.meta.parts(Part::Block))
-                .filter_map(|d| addon.textures_of(&d).first().map(|(_, p)| (format!("{}:{}", addon.meta.namespace, d.id()), p.clone())))
+                .filter_map(|d| addon.first_picture(&d).map(|p| (format!("{}:{}", addon.meta.namespace, d.id()), p)))
                 .collect();
             let mut st = crate::gameart::store();
             if st.own != own {
@@ -2906,6 +2914,12 @@ impl AddonMakerApp {
                 EditorAction::Save => {
                     let Some(ws) = self.ws.as_mut() else { return };
                     let had_scripts = addon.meta.scripts;
+                    // A texture painted on gets a picture of its own, instead of pointing at the game's.
+                    for (label, painter) in &ed.painters {
+                        if painter.dirty {
+                            crate::project::clear_game_ref(&mut ed.draft, label);
+                        }
+                    }
                     match ws.save_part(&slug, ed.old_id.as_deref(), ed.draft.clone()) {
                         Ok(new_id) => {
                             let saved = ws.get(&slug).cloned();
@@ -2916,8 +2930,10 @@ impl AddonMakerApp {
                                 let mut tex_error = None;
                                 for (label, painter) in &mut ed.painters {
                                     if let Some((_, path)) = paths.iter().find(|(l, _)| l == label) {
-                                        // New parts: write what the painter shows, painted or not.
-                                        if painter.dirty || ed.old_id.is_none() {
+                                        // New parts: write what the painter shows, painted or not,
+                                        // unless it still points at the game's own picture.
+                                        let game = crate::project::game_ref(&def, label).is_some();
+                                        if painter.dirty || (ed.old_id.is_none() && !game) {
                                             let _ = std::fs::create_dir_all(path.parent().unwrap());
                                             if let Err(e) = crate::safety::write_atomic(path, painter.px.png()) {
                                                 tex_error = Some(e.to_string());
@@ -2992,7 +3008,8 @@ impl AddonMakerApp {
         // Move the current entity editor into the Blockbench workspace without losing its state.
         match (open_blockbench, view) {
             (Some(path), View::Part(editor)) => {
-                self.load_blockbench_model(&path, ctx);
+                let skin = editor.painters.first().map(|(_, p)| p.px.png());
+                self.load_blockbench_model(&path, skin, ctx);
                 self.view = View::Blockbench(editor);
             }
             (_, other) => {
@@ -3260,8 +3277,7 @@ impl AddonMakerApp {
                     Some(p) => addon.meta.parts(*p),
                     None => addon.meta.parts(Part::Block).into_iter().chain(addon.meta.parts(Part::Entity)).collect(),
                 };
-                let texs: Vec<Option<TextureId>> =
-                    defs.iter().map(|d| addon.textures_of(d).first().and_then(|(_, p)| self.image(ctx, p)).map(|t| t.id())).collect();
+                let texs: Vec<Option<TextureId>> = defs.iter().map(|d| addon.first_picture(d).and_then(|p| self.image(ctx, &p)).map(|t| t.id())).collect();
                 let title = match which {
                     Some(Part::Item) => "Items manager",
                     Some(Part::Block) => "Block manager",

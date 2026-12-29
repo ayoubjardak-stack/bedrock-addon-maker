@@ -277,6 +277,63 @@ impl Addon {
             PartDef::Recipe(_) => vec![],
         }
     }
+
+    /// The picture a part shows for a texture: the game's own one while it points at it and the
+    /// game is found on this PC, otherwise its file in the pack.
+    pub fn picture_path(&self, def: &PartDef, label: &str) -> Option<PathBuf> {
+        if let Some(rel) = game_ref(def, label) {
+            if let Some(p) = crate::gameart::resolve(&rel) {
+                return Some(p);
+            }
+        }
+        self.textures_of(def).into_iter().find(|(l, _)| l == label).map(|(_, p)| p)
+    }
+
+    /// The picture shown for a part's tile: its first texture.
+    pub fn first_picture(&self, def: &PartDef) -> Option<PathBuf> {
+        let label = self.textures_of(def).first()?.0.clone();
+        self.picture_path(def, &label)
+    }
+}
+
+/// The game picture a part's texture points at instead of a file of its own, if any.
+pub fn game_ref(def: &PartDef, label: &str) -> Option<String> {
+    let r = match def {
+        PartDef::Item(x) if label == "Worn" => x.game_worn.clone(),
+        PartDef::Item(x) => x.game_texture.clone(),
+        PartDef::Block(x) => {
+            let i = match label {
+                "Top" => 1,
+                "Bottom" => 2,
+                _ => 0,
+            };
+            x.game_textures.get(i).cloned().unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    (!r.is_empty()).then_some(r)
+}
+
+/// Stops a texture pointing at the game's picture, once it has a picture of its own.
+pub fn clear_game_ref(def: &mut PartDef, label: &str) {
+    match def {
+        PartDef::Item(x) if label == "Worn" => x.game_worn.clear(),
+        PartDef::Item(x) => x.game_texture.clear(),
+        PartDef::Block(x) => {
+            let i = match label {
+                "Top" => 1,
+                "Bottom" => 2,
+                _ => 0,
+            };
+            if let Some(s) = x.game_textures.get_mut(i) {
+                s.clear();
+            }
+            if x.game_textures.iter().all(|s| s.is_empty()) {
+                x.game_textures.clear();
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1127,13 +1184,21 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
     for it in &m.items {
         write_json(&bp.join(part_bp_file(Part::Item, &it.id)), &content::item_json(ns, it)?)?;
         let key = format!("{ns}_{}", it.id);
-        write_png_if_missing(&rp.join(format!("textures/items/{key}.png")), || crate::templates::icon(it).png())?;
-        item_tex.insert(key.clone(), json!({ "textures": format!("textures/items/{key}") }));
+        // An item still showing the game's own picture points at it; Minecraft finds it in its
+        // own resource pack, so nothing of the game's is copied into the add-on.
+        if it.game_texture.is_empty() {
+            write_png_if_missing(&rp.join(format!("textures/items/{key}.png")), || crate::templates::icon(it).png())?;
+            item_tex.insert(key.clone(), json!({ "textures": format!("textures/items/{key}") }));
+        } else {
+            item_tex.insert(key.clone(), json!({ "textures": it.game_texture }));
+        }
         let attachable = rp.join(format!("attachables/{}.json", it.id));
         match content::armor_attachable_json(ns, it) {
             Some(v) => {
                 write_json(&attachable, &v)?;
-                write_png_if_missing(&rp.join(format!("textures/models/armor/{key}.png")), || crate::templates::armor_layer(it).png())?;
+                if it.game_worn.is_empty() {
+                    write_png_if_missing(&rp.join(format!("textures/models/armor/{key}.png")), || crate::templates::armor_layer(it).png())?;
+                }
             }
             None => {
                 let _ = fs::remove_file(&attachable);
@@ -1165,6 +1230,10 @@ pub fn write_addon(addon: &Addon) -> Result<()> {
             }
         }
         for (i, key) in b.texture_keys(ns).into_iter().enumerate() {
+            if let Some(rel) = b.game_textures.get(i).filter(|s| !s.is_empty()) {
+                terrain.insert(key.clone(), json!({ "textures": rel }));
+                continue;
+            }
             let seed = format!("{}{}", b.id, ["", "_top", "_bottom"][i]);
             let face = if b.top_bottom { ["Sides", "Top", "Bottom"][i] } else { "All sides" };
             write_png_if_missing(&rp.join(format!("textures/blocks/{key}.png")), || {
