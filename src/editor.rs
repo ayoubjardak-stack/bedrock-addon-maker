@@ -532,7 +532,7 @@ impl PartEditor {
     fn item_form(&mut self, ui: &mut Ui, ns: &str, own: &[String]) {
         let PartDef::Item(peek) = &self.draft else { return };
         if peek.uses_script() {
-            egui::Frame::NONE.fill(Color32::from_rgb(22, 26, 58)).corner_radius(14).stroke(egui::Stroke::new(1.0, Color32::from_rgb(52, 60, 140))).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+            egui::Frame::NONE.fill(Color32::from_rgb(22, 26, 58)).corner_radius(14).stroke(egui::egui::Stroke::new(1.0, Color32::from_rgb(52, 60, 140))).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Note").size(15.0).strong().color(Color32::from_rgb(120, 130, 255)));
                 ui.label(RichText::new("• This item uses a script, so scripts are turned on for the add-on when you save. Keep the Script API module in the exported add-on.").color(TEXT));
@@ -1174,7 +1174,7 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, yaw: &mut f32, pitch
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 12.0, Color32::from_rgb(22, 26, 32));
-    painter.rect_stroke(rect, 12.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
 
     let cy = yaw.cos();
     let sy = yaw.sin();
@@ -1237,7 +1237,7 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, yaw: &mut f32, pitch
             painter.add(egui::Shape::convex_polygon(
                 vertices.to_vec(),
                 color,
-                Stroke::new(1.0, Color32::from_rgb(28, 32, 38)),
+                egui::Stroke::new(1.0, Color32::from_rgb(28, 32, 38)),
             ));
         };
         draw_face([4, 5, 6, 7], Color32::from_rgb(82, 135, 190));
@@ -1321,7 +1321,7 @@ fn icon_tile(ui: &mut Ui, item: &str, size: f32, picked: bool) -> bool {
     let p = ui.painter();
     p.rect_filled(r, 8.0, if resp.hovered() { Color32::from_gray(64) } else { Color32::from_rgb(34, 37, 46) });
     if picked {
-        p.rect_stroke(r, 8.0, egui::Stroke::new(2.0, accent()), egui::StrokeKind::Inside);
+        p.rect_stroke(r, 8.0, egui::egui::Stroke::new(2.0, accent()), egui::StrokeKind::Inside);
     }
     let tex = crate::gameart::icon(ui.ctx(), item);
     p.image(tex, r.shrink(size * 0.16), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
@@ -1334,7 +1334,7 @@ pub fn item_field(ui: &mut Ui, id: &str, value: &mut String, own: &[String]) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
         if value.trim().is_empty() {
-            ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, Color32::from_gray(70)), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(r, 6.0, egui::egui::Stroke::new(1.0, Color32::from_gray(70)), egui::StrokeKind::Inside);
         } else {
             let tex = crate::gameart::icon(ui.ctx(), value.trim());
             ui.painter().image(tex, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
