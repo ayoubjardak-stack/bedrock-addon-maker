@@ -117,7 +117,7 @@ const HOUSE: &[Cube] = &[
     cube([6.0, 6.0, -13.0], [4.0, 5.0, 2.0]),
 ];
 
-pub const PRESETS: [Preset; 9] = [
+pub const PRESETS: [Preset; 10] = [
     Preset { key: "car", name: "Car", about: "A compact block-style car body with wheels and windows. Behaviour is configured separately.", color: [55, 135, 220, 255], accent: [220, 235, 245, 255], cubes: CAR },
     Preset { key: "plane", name: "Plane", about: "A simple airplane starter with fuselage, wings, tail and cockpit.", color: [205, 210, 220, 255], accent: [70, 155, 220, 255], cubes: PLANE },
     Preset { key: "helicopter", name: "Helicopter", about: "A helicopter body, rotor mast, blades and landing skids.", color: [70, 160, 100, 255], accent: [225, 235, 230, 255], cubes: HELICOPTER },
@@ -127,6 +127,7 @@ pub const PRESETS: [Preset; 9] = [
     Preset { key: "robot", name: "Robot", about: "A friendly block robot with head, body, arms and legs.", color: [125, 145, 165, 255], accent: [80, 205, 190, 255], cubes: ROBOT },
     Preset { key: "dragon", name: "Dragon", about: "A fantasy creature starter with wings, tail, head and legs.", color: [75, 155, 95, 255], accent: [210, 180, 95, 255], cubes: DRAGON },
     Preset { key: "dinosaur", name: "Dinosaur", about: "A friendly dinosaur starter with head, body, tail and legs.", color: [110, 170, 90, 255], accent: [230, 205, 125, 255], cubes: DINOSAUR },
+    Preset { key: "house", name: "House", about: "A compact building model with a pitched roof, door and windows.", color: [170, 120, 75, 255], accent: [220, 190, 120, 255], cubes: HOUSE },
 ];
 
 pub fn preset(key: &str) -> Option<&'static Preset> {
@@ -139,7 +140,7 @@ pub fn geometry_json(namespace: &str, entity_id: &str, key: &str) -> Result<Valu
         json!({
             "origin": c.origin,
             "size": c.size,
-            "uv": [((i % 2) * 128) as u32, ((i / 2) * 32) as u32]
+            "uv": [((i % 2) * 128) as u32, ((i / 2) * 64) as u32]
         })
     }).collect();
     Ok(json!({
@@ -168,10 +169,10 @@ pub fn texture_for(key: &str) -> Pixels {
     for y in 0..256 {
         for x in 0..256 {
             let tile_x = x / 128;
-            let tile_y = y / 32;
+            let tile_y = y / 64;
             let idx = tile_y * 2 + tile_x;
             let active = idx < p.cubes.len();
-            let edge = x % 128 < 2 || x % 128 > 125 || y % 32 < 2 || y % 32 > 29;
+            let edge = x % 128 < 2 || x % 128 > 125 || y % 64 < 2 || y % 64 > 61;
             let base = if active { p.color } else { [40, 44, 50, 255] };
             let color = if edge {
                 [20, 24, 30, 255]
@@ -215,6 +216,7 @@ pub fn preview_icon(key: &str) -> Pixels {
         "boat" => (4, 28, 11, 25),
         "rocket" => (9, 23, 3, 29),
         "train" => (8, 24, 6, 27),
+        "house" => (4, 28, 6, 28),
         "robot" => (7, 25, 4, 29),
         "dragon" | "dinosaur" => (3, 29, 7, 26),
         _ => (4, 28, 9, 25),
@@ -230,6 +232,7 @@ pub fn preview_icon(key: &str) -> Pixels {
                 "robot" => (x >= 11 && x <= 21 && y >= 4 && y <= 13) || (x >= 8 && x <= 24 && y >= 14 && y <= 22) || ((x >= 9 && x <= 13 || x >= 19 && x <= 23) && y >= 23),
                 "dragon" => (x >= 9 && x <= 22 && y >= 12 && y <= 20) || (x >= 18 && x <= 26 && y >= 8 && y <= 14) || (x >= 2 && x <= 12 && y >= 9 && y <= 16) || (x >= 5 && x <= 9 && y >= 21 && y <= 25),
                 "dinosaur" => (x >= 7 && x <= 21 && y >= 12 && y <= 21) || (x >= 18 && x <= 27 && y >= 8 && y <= 15) || (x >= 5 && x <= 11 && y >= 22 && y <= 27),
+                "house" => (x >= 7 && x <= 25 && y >= 15 && y <= 26) || (x >= 3 && x <= 28 && y >= 7 && y <= 16 && ((x + y) % 4 == 0 || y <= 9)),
                 _ => y >= 14 && y <= 21 && x >= 5 && x <= 26 || (x >= 10 && x <= 21 && y >= 8 && y <= 14),
             };
             if body {
@@ -328,7 +331,6 @@ pub fn install_user_template(addon: &Addon, entity: &mut EntityDef, source: &Pat
     entity.model = "custom".into();
     entity.geometry = geometry_id;
     entity.animate = false;
-    entity.speed = 0.0;
     Ok(())
 }
 
@@ -351,7 +353,6 @@ pub fn install_preset(addon: &Addon, entity: &mut EntityDef, key: &str) -> Resul
     entity.model = "custom".into();
     entity.geometry = geometry_id;
     entity.animate = false;
-    entity.speed = 0.0;
     Ok(())
 }
 
