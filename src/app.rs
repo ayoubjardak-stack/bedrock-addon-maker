@@ -2378,6 +2378,7 @@ impl AddonMakerApp {
             View::Pack(p) => p.slug.clone(),
             View::Files(f) => f.slug.clone(),
             View::Picker(p) => p.slug.clone(),
+            View::Blockbench(e) => e.slug.clone(),
             View::Home => return,
         };
         let Some(addon) = self.ws.as_ref().and_then(|w| w.get(&slug)).cloned() else { return };
@@ -3619,6 +3620,12 @@ impl eframe::App for AddonMakerApp {
                     }
                 });
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(webview) = self.blockbench.as_mut() {
+            webview.place(ctx, &output.platform_output.embedded_views);
         }
     }
 }
