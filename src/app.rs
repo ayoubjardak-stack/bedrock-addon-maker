@@ -50,6 +50,7 @@ enum View {
     Pack(PackEditor),
     Files(FilesView),
     Picker(PickerState),
+    Blockbench(Box<PartEditor>),
 }
 
 /// The Select item screen.
@@ -279,6 +280,8 @@ pub struct AddonMakerApp {
     config: Config,
     tab: Tab,
     view: View,
+    blockbench: Option<egui_webview::WebViewInstance>,
+    blockbench_error: Option<String>,
     /// None follows the window width.
     sidebar_wide: Option<bool>,
     template_tex: HashMap<String, TextureHandle>,
@@ -403,12 +406,25 @@ impl AddonMakerApp {
             st.library = root.join("library");
         }
         crate::gameart::start_search(config.game_art.clone());
+        let blockbench_url = egui_webview::Url::parse("https://web.blockbench.net/").expect("valid Blockbench URL");
+        let blockbench_source = egui_webview::WebViewSource::Url(blockbench_url);
+        let (blockbench, blockbench_error) = match egui_webview::WebViewInstance::new(
+            ctx,
+            egui::Id::new("fire-maker-blockbench"),
+            &blockbench_source,
+            cc.embedded_views(),
+        ) {
+            Ok(view) => (Some(view), None),
+            Err(error) => (None, Some(format!("Embedded Blockbench is unavailable in this build: {error}"))),
+        };
         Self {
             ws,
             ws_error,
             config,
             tab: Tab::Creator,
             view: View::Home,
+            blockbench,
+            blockbench_error,
             sidebar_wide: None,
             template_tex: HashMap::new(),
             show_details: false,
