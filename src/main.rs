@@ -34,6 +34,21 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // If the app ever crashes, write down where, so the next start can say what happened.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let what =
+            info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let text = format!("Fire Maker {} crashed (unix time {when}).\n{what}\nat {place}\n", env!("CARGO_PKG_VERSION"));
+        let file = app::crash_file();
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, text);
+        default_hook(info);
+    }));
     let _webview_runtime = egui_webview::Runtime::new();
     update::clean_up();
     // Ayub's flame picture, scaled up with sharp pixels.

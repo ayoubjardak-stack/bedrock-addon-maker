@@ -150,6 +150,18 @@ struct Config {
     /// The Getting started steps on the Creator screen are hidden.
     #[serde(default)]
     hide_guide: bool,
+    /// How big text and buttons are (1.0 is normal). Also changed with Ctrl + and Ctrl -.
+    #[serde(default = "one")]
+    ui_scale: f32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// Where a crash is written, so the next start can say what happened.
+pub fn crash_file() -> PathBuf {
+    config_path().with_file_name("last-crash.txt")
 }
 
 /// Where the updater is.
@@ -178,6 +190,9 @@ fn config_path() -> PathBuf {
 impl Config {
     fn load() -> Self {
         let mut c: Config = std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        if !(0.5..=3.0).contains(&c.ui_scale) {
+            c.ui_scale = 1.0;
+        }
         // 0.6.0 kept one Claude key.
         if !c.claude_key.is_empty() {
             let k = std::mem::take(&mut c.claude_key);
@@ -255,6 +270,8 @@ enum Dialog {
     MaterialSet(String, crate::sets::SetForm),
     /// The first screen a new person sees.
     Welcome,
+    /// The app closed because of an error last time; what was written down then.
+    Crashed(String),
 }
 
 /// The AI helper while it works, and what it did.
@@ -350,6 +367,8 @@ pub struct AddonMakerApp {
     blockbench: Option<egui_webview::WebViewInstance>,
     blockbench_error: Option<String>,
     /// A script that opens a big model once Blockbench has loaded.
+    /// Someone is moving around with the keyboard, so focus is shown.
+    keyboard_nav: bool,
     blockbench_script: Option<String>,
     blockbench_script_seen_loading: bool,
     /// None follows the window width.
@@ -450,6 +469,12 @@ impl AddonMakerApp {
         let mut config = Config::load();
         set_theme(&config.theme);
         style(ctx);
+        ctx.set_zoom_factor(config.ui_scale);
+        // If the app crashed last time, say so once, with what was written down.
+        let crashed = std::fs::read_to_string(crash_file()).ok();
+        if crashed.is_some() {
+            let _ = std::fs::rename(crash_file(), crash_file().with_extension("seen.txt"));
+        }
         let no_check = config.no_update_check;
         let token = config.github_token.clone();
         let root = std::env::var_os("ADDON_MAKER_HOME").map(PathBuf::from).or_else(|| config.workspace.clone()).unwrap_or_else(crate::project::default_root);
@@ -489,6 +514,7 @@ impl AddonMakerApp {
             blockbench,
             blockbench_error,
             blockbench_script: None,
+            keyboard_nav: false,
             blockbench_script_seen_loading: false,
             sidebar_wide: None,
             template_tex: HashMap::new(),
@@ -498,7 +524,7 @@ impl AddonMakerApp {
             sort: Sort::Newest,
             folder: None,
             selected: None,
-            dialog: Dialog::None,
+            dialog: crashed.map(Dialog::Crashed).unwrap_or(Dialog::None),
             toasts: vec![],
             tex,
             images: HashMap::new(),
@@ -924,6 +950,26 @@ impl AddonMakerApp {
             }
         }
         self.report(ctx, r, "Undone");
+    }
+
+    /// A clear ring around whatever has keyboard focus, once someone moves with Tab.
+    /// The app's own buttons and tiles don't draw one themselves.
+    fn keyboard_focus_ring(&mut self, ctx: &egui::Context) {
+        let (tabbed, pointed) =
+            ctx.input(|i| (i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })), i.pointer.any_pressed()));
+        if tabbed {
+            self.keyboard_nav = true;
+        } else if pointed {
+            self.keyboard_nav = false;
+        }
+        if !self.keyboard_nav {
+            return;
+        }
+        let Some(id) = ctx.memory(|m| m.focused()) else { return };
+        let Some(r) = ctx.read_response(id) else { return };
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("focus-ring")));
+        p.rect_stroke(r.rect.expand(3.0), 10.0, Stroke::new(2.5, Color32::WHITE), StrokeKind::Outside);
+        p.rect_stroke(r.rect.expand(5.5), 12.0, Stroke::new(2.0, accent()), StrokeKind::Outside);
     }
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
@@ -2637,6 +2683,23 @@ impl AddonMakerApp {
                     }
                 }
             });
+            section(ui, "Text and button size");
+            ui.horizontal(|ui| {
+                // While dragging, the size changes only when let go, so the slider doesn't move away.
+                let held = egui::Id::unique("ui-scale-held");
+                let mut pct = ctx.data(|d| d.get_temp::<f32>(held)).unwrap_or((self.config.ui_scale * 100.0).round());
+                let r = ui.add(egui::Slider::new(&mut pct, 75.0..=175.0).step_by(5.0).suffix("%").text("size"));
+                if r.dragged() {
+                    ctx.data_mut(|d| d.insert_temp(held, pct));
+                } else if r.changed() || r.drag_stopped() {
+                    ctx.data_mut(|d| d.remove::<f32>(held));
+                    ctx.set_zoom_factor(pct / 100.0);
+                }
+                if button(ui, Look::Ghost, None, "Normal size", 0.0, 32.0).clicked() {
+                    ctx.set_zoom_factor(1.0);
+                }
+            });
+            ui.label(RichText::new("Makes all text, buttons and pictures bigger or smaller. Ctrl + and Ctrl - do the same anywhere, and Ctrl 0 goes back to normal.").size(12.5).color(MUTED));
             section(ui, "AI helper");
             self.ai_settings(ui, ctx);
             section(ui, "AI apps (MCP)");
@@ -3420,6 +3483,42 @@ impl AddonMakerApp {
                     None => {}
                 }
             }
+            Dialog::Crashed(details) => {
+                let mut copy = false;
+                let resp = modal_w(ctx, "crashed", "Fire Maker closed unexpectedly", 520.0, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Something went wrong last time and the app closed. Your add-ons are saved as you work, and Manage > Backups has earlier copies if anything looks wrong. A part you were editing but hadn't saved may need to be made again.",
+                            )
+                            .color(TEXT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("What was written down when it happened:").size(12.5).color(MUTED));
+                    ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(details.as_str()).monospace().size(12.0).color(MUTED)).wrap());
+                    });
+                    ui.add_space(8.0);
+                    let mut done = None;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, Look::Filled, None, "OK", 90.0, 36.0).clicked() {
+                            done = Some(true);
+                        }
+                        if button(ui, Look::Ghost, None, "Copy details", 0.0, 36.0).on_hover_text("To paste into a bug report").clicked() {
+                            copy = true;
+                        }
+                    });
+                    done
+                });
+                if copy {
+                    ctx.copy_text(details.clone());
+                }
+                if resp.is_some() {
+                    keep = false;
+                }
+            }
             Dialog::Welcome => {
                 let resp = modal_w(ctx, "welcome", "Welcome to Fire Maker", 520.0, |ui| {
                     ui.add(
@@ -3858,6 +3957,7 @@ pub fn describe(a: &Addon) -> String {
 
 fn nav_item(ui: &mut Ui, tab: Tab, tex: Option<TextureId>, active: bool, wide: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tab.title()));
     let p = ui.painter();
     if active {
         p.rect_filled(rect, 10.0, accent_a(26));
@@ -3883,6 +3983,7 @@ fn nav_item(ui: &mut Ui, tab: Tab, tex: Option<TextureId>, active: bool, wide: b
 
 fn part_row(ui: &mut Ui, def: &PartDef, tex: Option<TextureId>, ns: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, def.display_name()));
     let p = ui.painter();
     p.rect_filled(rect, 10.0, if resp.hovered() { Color32::from_rgb(44, 44, 47) } else { Color32::from_rgb(36, 36, 38) });
     let icon = Rect::from_center_size(pos2(rect.left() + 24.0, rect.center().y), vec2(28.0, 28.0));
@@ -3978,6 +4079,7 @@ fn broken_banner(ui: &mut Ui, ws: &Workspace, actions: &mut Vec<Action>) {
 /// A Creator tile for one part of the add-on: its texture and name.
 fn part_tile(ui: &mut Ui, name: &str, tex: Option<TextureId>, uv: Rect) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 172.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let p = ui.painter();
     p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
@@ -4004,6 +4106,7 @@ enum Tile {
 /// A Manage tile: a picture over its name, like the phone app's Manage screen.
 fn manage_tile(ui: &mut Ui, name: &str, tile: Tile) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(210.0, 118.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let p = ui.painter();
     p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
@@ -4024,6 +4127,7 @@ fn manage_tile(ui: &mut Ui, name: &str, tile: Tile) -> egui::Response {
 /// A Select item tile: a big picture and its name, like the phone app.
 fn pick_tile(ui: &mut Ui, name: &str, tex: TextureId, block: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 172.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let p = ui.painter();
     p.rect_filled(rect, 14.0, Color32::from_rgb(34, 37, 46));
     if resp.hovered() {
@@ -4138,6 +4242,7 @@ fn card_menu(ui: &mut Ui, a: &Addon, folders: &[String], actions: &mut Vec<Actio
 
 fn addon_card(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, block: TextureId, folders: &[String], actions: &mut Vec<Action>) {
     let (rect, resp) = ui.allocate_exact_size(CARD, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a.meta.name.as_str()));
     let p = ui.painter();
     let hov = resp.hovered();
     p.rect_filled(rect, 16.0, Color32::from_rgba_unmultiplied(34, 34, 36, 240));
@@ -4187,6 +4292,7 @@ fn addon_card(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, b
 
 fn folder_card(ui: &mut Ui, name: &str, count: usize, actions: &mut Vec<Action>) {
     let (rect, resp) = ui.allocate_exact_size(CARD, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let p = ui.painter();
     p.rect_filled(rect, 16.0, Color32::from_rgba_unmultiplied(34, 34, 36, 240));
     let art = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(rect.width() - 16.0, 112.0));
@@ -4217,6 +4323,7 @@ fn folder_card(ui: &mut Ui, name: &str, count: usize, actions: &mut Vec<Action>)
 
 fn addon_row(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, block: TextureId, folders: &[String], actions: &mut Vec<Action>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a.meta.name.as_str()));
     let p = ui.painter();
     p.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(34, 34, 36, 240));
     match icon {
@@ -4257,6 +4364,7 @@ fn addon_row(ui: &mut Ui, a: &Addon, selected: bool, icon: Option<TextureId>, bl
 
 fn folder_row(ui: &mut Ui, name: &str, count: usize, actions: &mut Vec<Action>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let p = ui.painter();
     p.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(34, 34, 36, 240));
     paint_icon(p, Icon::Folder, Rect::from_center_size(pos2(rect.left() + 34.0, rect.center().y), vec2(30.0, 30.0)), accent());
@@ -4341,6 +4449,13 @@ impl eframe::App for AddonMakerApp {
         if !self.config.welcomed && matches!(self.dialog, Dialog::None) && self.ws.is_some() {
             self.dialog = Dialog::Welcome;
         }
+        // Ctrl + and Ctrl - change the size; keep it for next time.
+        let zoom = ctx.zoom_factor();
+        if (zoom - self.config.ui_scale).abs() > 0.001 {
+            self.config.ui_scale = zoom;
+            self.config.save();
+        }
+        self.keyboard_focus_ring(&ctx);
         self.sidebar(ui, &mut actions);
         if self.tab == Tab::Creator && matches!(self.view, View::Home) && self.show_details {
             self.details(ui, &mut actions);
@@ -4416,6 +4531,16 @@ impl eframe::App for AddonMakerApp {
 
 #[cfg(test)]
 mod tests {
+    /// Settings saved by older versions still load, with the new settings at their defaults.
+    #[test]
+    fn old_settings_files_still_load() {
+        let old = r#"{"workspace":null,"minecraft":null,"author":"Ayub","ai_provider":"","ai_models":{},"ai_urls":{},"theme":"blue"}"#;
+        let c: super::Config = serde_json::from_str(old).unwrap();
+        assert_eq!(c.author, "Ayub");
+        assert_eq!(c.ui_scale, 1.0);
+        assert!(!c.welcomed && !c.hide_guide);
+    }
+
     use super::*;
     use crate::content::EntityDef;
     use crate::project::tests::{item, new, ws};

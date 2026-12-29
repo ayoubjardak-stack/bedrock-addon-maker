@@ -355,6 +355,7 @@ pub fn button(ui: &mut Ui, look: Look, icon: Option<Icon>, label: &str, min_w: f
         }
         p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, text_color);
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -373,6 +374,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, framed: bool, active: boo
         let col = if active { accent() } else { TEXT };
         paint_icon(p, icon, rect.shrink(size * 0.27), col);
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
     resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -383,6 +385,7 @@ pub fn fab(ui: &mut Ui, icon: Icon, size: f32) -> Response {
     p.circle_filled(rect.center() + vec2(0.0, 3.0), size / 2.0, Color32::from_black_alpha(90));
     p.circle_filled(rect.center(), size / 2.0, if resp.hovered() { accent_hover() } else { accent() });
     paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(size * 0.42)), on_accent());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New add-on"));
     resp.on_hover_text("New add-on").on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -666,6 +669,8 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> bool {
     p.rect_filled(rect, 14.0, track);
     let x = egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t);
     p.circle_filled(pos2(x, rect.center().y), 10.5, Color32::from_rgb(28, 28, 30));
+    let state = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, state, "Switch"));
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -680,6 +685,7 @@ fn small_square(ui: &mut Ui, minus: bool) -> bool {
     if !minus {
         p.line_segment([c - vec2(0.0, 7.0), c + vec2(0.0, 7.0)], s);
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if minus { "Less" } else { "More" }));
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
