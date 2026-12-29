@@ -1,0 +1,50 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [fire-maker-2.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Set up NSIS
+        uses: nsis-dev/setup-nsis@v1
+        with:
+          version: "3.10"
+
+      - name: Build Fire Maker
+        run: cargo build --release
+
+      - name: Package Windows installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches.Groups[1].Value
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/fire-maker.exe dist/fire-maker.exe
+          $makensis = "$env:ProgramFiles(x86)\NSIS\makensis.exe"
+          if (!(Test-Path $makensis)) { $makensis = "makensis" }
+          & $makensis -V2 "-DVERSION=$version" "-DSRCEXE=../dist/fire-maker.exe" "-DOUTDIR=../dist" installer/fire-maker.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload EXE files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fire-Maker-Windows
+          path: |
+            dist/fire-maker.exe
+            dist/FireMakerSetup-*.exe
+          if-no-files-found: error
+          retention-days: 30
