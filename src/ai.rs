@@ -83,7 +83,6 @@ Finish with a concise report of what you created, files changed, remaining warni
 fn tool_list(access: &ToolAccess) -> Vec<BetaTool> {
     let Value::Array(list) = tools_for_access(access) else { return vec![] };
     list.into_iter()
-        .filter(|t| !matches!(t["name"].as_str(), Some("export_addon" | "install_addon")))
         .filter_map(|t| {
             let schema = BetaToolInputSchema::try_from(t["inputSchema"].clone()).ok()?;
             Some(BetaTool::new(t["name"].as_str()?, schema).description(t["description"].as_str().unwrap_or_default()))
