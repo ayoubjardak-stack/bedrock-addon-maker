@@ -149,7 +149,7 @@ pub fn geometry_json(namespace: &str, entity_id: &str, key: &str) -> Result<Valu
             "description": {
                 "identifier": format!("geometry.{namespace}_{entity_id}"),
                 "texture_width": 256,
-                "texture_height": 256,
+                "texture_height": 512,
                 "visible_bounds_width": 4,
                 "visible_bounds_height": 4,
                 "visible_bounds_offset": [0, 1, 0]
@@ -165,8 +165,8 @@ pub fn geometry_json(namespace: &str, entity_id: &str, key: &str) -> Result<Valu
 
 pub fn texture_for(key: &str) -> Pixels {
     let p = preset(key).unwrap_or(&PRESETS[6]);
-    let mut px = Pixels::new(256, 256);
-    for y in 0..256 {
+    let mut px = Pixels::new(256, 512);
+    for y in 0..512 {
         for x in 0..256 {
             let tile_x = x / 128;
             let tile_y = y / 64;
@@ -382,10 +382,10 @@ mod tests {
             let raw = serde_json::to_string(&v).unwrap();
             let (_, bones, [w, h]) = content::read_geometry(&raw).unwrap();
             assert_eq!(w, 256);
-            assert_eq!(h, 256);
+            assert_eq!(h, 512);
             assert_eq!(bones, vec!["root"]);
             let px = texture_for(p.key);
-            assert_eq!((px.w, px.h), (256, 256));
+            assert_eq!((px.w, px.h), (256, 512));
             assert_eq!((preview_icon(p.key).w, preview_icon(p.key).h), (32, 32));
         }
     }
