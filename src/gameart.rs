@@ -265,7 +265,7 @@ pub fn library_pictures(dir: &Path) -> Vec<(String, PathBuf)> {
             (t, name, p)
         })
         .collect();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
     v.into_iter().map(|(_, n, p)| (n, p)).collect()
 }
 

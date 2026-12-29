@@ -916,7 +916,7 @@ impl PartEditor {
             x.throws = if on { "minecraft:snowball".into() } else { String::new() };
         }
 
-        if card(ui, "Food", "Eaten or drunk to fill hunger.", Some(&mut x.food), |ui| {
+        card(ui, "Food", "Eaten or drunk to fill hunger.", Some(&mut x.food), |ui| {
             card_row(ui, "Drunk, not eaten", |ui| {
                 switch(ui, &mut x.drink);
             });
@@ -930,7 +930,7 @@ impl PartEditor {
                 switch(ui, &mut x.can_always_eat);
             });
             card_row(ui, "Leaves behind", |ui| item_field(ui, "leaves", &mut x.leaves_item, own));
-        }) {}
+        });
 
         let mut on = x.fuel > 0.0;
         if card(ui, "Fuel", "Burns in a furnace.", Some(&mut on), |ui| {
@@ -983,7 +983,7 @@ impl PartEditor {
             ui.data_mut(|d| d.insert_temp(id, text));
         });
 
-        if card(ui, "Crafting", "A crafting table recipe that makes this item.", Some(&mut x.craft), |ui| {
+        card(ui, "Crafting", "A crafting table recipe that makes this item.", Some(&mut x.craft), |ui| {
             card_row(ui, "Count", |ui| {
                 stepper(ui, &mut x.craft_count, 1.0, 1.0, 64.0);
             });
@@ -997,7 +997,7 @@ impl PartEditor {
                     ui.end_row();
                 }
             });
-        }) {}
+        });
 
         extra(ui, &mut x.extra, &mut self.error);
     }
@@ -1483,7 +1483,10 @@ fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::P
 }
 
 /// Lets you pick a Blockbench .geo.json and copies it into the resource pack.
-fn import_geometry(addon: &Addon) -> Result<Option<(String, Vec<String>, [u32; 2])>, String> {
+/// A model's geometry id, its bone names and its texture size.
+type GeometryInfo = (String, Vec<String>, [u32; 2]);
+
+fn import_geometry(addon: &Addon) -> Result<Option<GeometryInfo>, String> {
     let Some(path) = rfd::FileDialog::new().add_filter("Bedrock model", &["json"]).pick_file() else { return Ok(None) };
     let text = std::fs::read_to_string(&path).map_err(|e| format!("Can't read that file: {e}"))?;
     let (id, bones, size) = content::read_geometry(&crate::project::strip_comments(&text))?;

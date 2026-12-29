@@ -83,7 +83,7 @@ pub fn grass_side() -> Pixels {
             let drip = 3 + (hash(x, 0, 11) % 3) as usize; // green reaches 3..5 rows down
             let c = if y < drip {
                 pick(x, y, 7, &GREENS)
-            } else if hash(x, y, 5) % 23 == 0 {
+            } else if hash(x, y, 5).is_multiple_of(23) {
                 [127, 127, 127, 255] // a few small stones
             } else {
                 pick(x, y, 3, &DIRT)
@@ -229,7 +229,7 @@ pub fn entity_placeholder(base: &str, spots: &str) -> Pixels {
         for y in ay..ay + h {
             for x in ax..ax + w {
                 let r = hash(x, y, 9);
-                let c = if r % 9 == 0 { spots } else { tint(base, f * (0.92 + (r % 16) as f32 / 100.0)) };
+                let c = if r.is_multiple_of(9) { spots } else { tint(base, f * (0.92 + (r % 16) as f32 / 100.0)) };
                 p.set(x, y, c);
             }
         }

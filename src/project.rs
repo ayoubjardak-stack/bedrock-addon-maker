@@ -109,6 +109,7 @@ impl Part {
 
 /// One part with its settings, as the editors pass it around.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // parts are passed around whole on purpose
 pub enum PartDef {
     Item(ItemDef),
     Block(BlockDef),
@@ -577,7 +578,7 @@ impl Workspace {
         let mut def = def;
         // Fill in and clean the id.
         let base = match &def {
-            PartDef::Recipe(r) if r.id.trim().is_empty() => r.result.split(':').last().unwrap_or("recipe").to_string(),
+            PartDef::Recipe(r) if r.id.trim().is_empty() => r.result.split(':').next_back().unwrap_or("recipe").to_string(),
             d if d.id().trim().is_empty() => d.display_name(),
             d => d.id().to_string(),
         };

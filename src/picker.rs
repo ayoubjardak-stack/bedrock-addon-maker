@@ -370,14 +370,14 @@ pub fn block_face(look: &str, seed: &str, face: &str) -> Pixels {
                     let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
                     if d > 7.0 {
                         shade(c(104, 80, 48), f)
-                    } else if (d as usize) % 3 == 0 {
+                    } else if (d as usize).is_multiple_of(3) {
                         shade(c(150, 116, 68), f)
                     } else {
                         shade(c(184, 148, 90), f)
                     }
                 }
                 "log" => {
-                    let stripe = if (x + (n % 2) as usize) % 4 == 0 { 0.7 } else { 1.0 };
+                    let stripe = if (x + (n % 2) as usize).is_multiple_of(4) { 0.7 } else { 1.0 };
                     shade(c(110, 84, 50), f * stripe)
                 }
                 "glass" => {
@@ -391,14 +391,14 @@ pub fn block_face(look: &str, seed: &str, face: &str) -> Pixels {
                     }
                 }
                 "leaves" => {
-                    if n % 7 == 0 {
+                    if n.is_multiple_of(7) {
                         [0, 0, 0, 0]
                     } else {
-                        shade(c(60, 140, 50), f * if n % 5 == 0 { 0.75 } else { 1.0 })
+                        shade(c(60, 140, 50), f * if n.is_multiple_of(5) { 0.75 } else { 1.0 })
                     }
                 }
                 "ice" => {
-                    if (x + y * 3 + (n % 3) as usize) % 11 == 0 {
+                    if (x + y * 3 + (n % 3) as usize).is_multiple_of(11) {
                         [235, 250, 255, 220]
                     } else {
                         let b = shade(c(140, 190, 245), f);
@@ -406,7 +406,7 @@ pub fn block_face(look: &str, seed: &str, face: &str) -> Pixels {
                     }
                 }
                 "ore" => {
-                    let spot = noise(x / 2, y / 2, s ^ 99) % 6 == 0;
+                    let spot = noise(x / 2, y / 2, s ^ 99).is_multiple_of(6);
                     if spot {
                         shade(c(80, 225, 215), f)
                     } else {
@@ -414,7 +414,7 @@ pub fn block_face(look: &str, seed: &str, face: &str) -> Pixels {
                     }
                 }
                 "glowing" => {
-                    if n % 4 == 0 {
+                    if n.is_multiple_of(4) {
                         shade(c(255, 236, 150), f)
                     } else {
                         shade(c(220, 160, 60), f)
@@ -739,8 +739,7 @@ pub fn picture(make: &Make, tier: &str) -> Pic {
         Make::Scripts => Pic::Flat(map_pic("scripts").unwrap()),
         Make::Model(key) => Pic::Flat(crate::model_templates::preview_icon(key)),
         Make::UserModel(path) => {
-            let texture = path.with_extension("png");
-            let pic = std::fs::read(texture).ok().and_then(|b| Pixels::from_png(&b)).unwrap_or_else(|| crate::model_templates::preview_icon("robot"));
+            let pic = crate::model_templates::user_preview(path).unwrap_or_else(|| crate::model_templates::preview_icon("robot"));
             Pic::Flat(pic)
         }
     }

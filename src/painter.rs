@@ -328,7 +328,7 @@ impl PixelPainter {
         let to_px = |pos: egui::Pos2| -> Option<(usize, usize)> {
             let local = pos - rect.min;
             let (x, y) = ((local.x / cell).floor(), (local.y / cell).floor());
-            (x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h).then(|| (x as usize, y as usize))
+            (x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h).then_some((x as usize, y as usize))
         };
         if let Some(pos) = resp.hover_pos() {
             if let Some((x, y)) = to_px(pos) {

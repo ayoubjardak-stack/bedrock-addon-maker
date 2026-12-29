@@ -44,6 +44,10 @@ enum Sort {
     Name,
 }
 
+/// The answer of a model list being loaded in the background.
+type ModelListRx = std::sync::mpsc::Receiver<Result<Vec<String>, String>>;
+
+#[allow(clippy::large_enum_variant)] // one View lives at a time
 enum View {
     Home,
     Part(Box<PartEditor>),
@@ -326,7 +330,7 @@ pub struct AddonMakerApp {
     ai: Option<AiRun>,
     /// AI settings screen: loaded model lists, a running list or test, and its answer.
     ai_lists: HashMap<String, Vec<String>>,
-    ai_list_rx: Option<(String, std::sync::mpsc::Receiver<Result<Vec<String>, String>>)>,
+    ai_list_rx: Option<(String, ModelListRx)>,
     ai_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     ai_answer: Option<Result<String, String>>,
     show_key: bool,
@@ -430,7 +434,7 @@ impl AddonMakerApp {
             "<!doctype html><html><body style='margin:0;background:#171717;color:#ddd;font:16px sans-serif;display:grid;place-items:center;height:100vh'><div style='text-align:center'><h2>Blockbench workspace</h2><p>Choose Edit in Blockbench from a model's 3D Preview tab to open it here.</p></div></body></html>".to_string(),
         );
         let (blockbench, blockbench_error) =
-            match egui_webview::WebViewInstance::new(ctx, egui::Id::new("fire-maker-blockbench"), &blockbench_source, cc.embedded_views()) {
+            match egui_webview::WebViewInstance::new(ctx, egui::Id::unique("fire-maker-blockbench"), &blockbench_source, cc.embedded_views()) {
                 Ok(view) => (Some(view), None),
                 Err(error) => (None, Some(format!("Embedded Blockbench is unavailable in this build: {error}"))),
             };
@@ -1117,7 +1121,7 @@ impl AddonMakerApp {
                                 .trim_end_matches(".json")
                                 .replace('_', " ");
                             entity.id = free_id(&addon, Part::Entity, &entity.display_name);
-                            match crate::model_templates::install_user_template(&addon, &mut entity, &path) {
+                            match crate::model_templates::install_user_template(&addon, &mut entity, path) {
                                 Ok(()) => self.open_editor(&slug, PartDef::Entity(entity), true),
                                 Err(e) => self.toast(ctx, e, true),
                             }

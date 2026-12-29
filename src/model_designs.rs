@@ -94,6 +94,7 @@ impl Build {
         self.c(right, [-(o[0] + s[0]), o[1], o[2]], s, m)
     }
     /// A turned cube on the left and its mirror on the right (y and z turns flip).
+    #[allow(clippy::too_many_arguments)]
     fn pair_r(&mut self, left: &'static str, right: &'static str, o: V3, s: V3, m: Mat, rot: V3, pivot: V3) -> &mut Self {
         self.cr(left, o, s, m, rot, pivot);
         self.cr(right, [-(o[0] + s[0]), o[1], o[2]], s, m, [rot[0], -rot[1], -rot[2]], [-pivot[0], pivot[1], pivot[2]])

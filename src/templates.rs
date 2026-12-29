@@ -1174,8 +1174,8 @@ pub fn light(src: Pixels) -> Pixels {
                         n += 1;
                     }
                 }
-                if n > 0 {
-                    let avg = [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255];
+                if let (Some(r), Some(g), Some(b)) = (sum[0].checked_div(n), sum[1].checked_div(n), sum[2].checked_div(n)) {
+                    let avg = [r as u8, g as u8, b as u8, 255];
                     let d = scale(avg, 0.2);
                     out.set(x as usize, y as usize, [d[0].max(14), d[1].max(12), d[2].max(14), 255]);
                 }

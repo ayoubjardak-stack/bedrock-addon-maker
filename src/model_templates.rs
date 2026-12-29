@@ -194,7 +194,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
             if border {
                 tint(base, 0.55)
             } else {
-                let streak = ((x + y) % 7 == 0) || ((x + y + 1) % 7 == 0 && w > 5);
+                let streak = (x + y).is_multiple_of(7) || ((x + y + 1).is_multiple_of(7) && w > 5);
                 let c = tint(base, 0.9 + (1.0 - y as f32 / h.max(1) as f32) * 0.25);
                 if streak {
                     mix(c, [235, 248, 255, 255], 0.55)
@@ -223,7 +223,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
                 } else {
                     tint(base, 1.0 + n * 0.08)
                 }
-            } else if (x + y / 2) % 3 == 0 {
+            } else if (x + y / 2).is_multiple_of(3) {
                 tint(base, 0.7)
             } else {
                 tint(base, 1.0 + n * 0.08)
@@ -236,7 +236,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
         }
         Style::Plank => {
             let seam = y % 4 == 3;
-            let joint = (x + (y / 4) * 5) % 11 == 0;
+            let joint = (x + (y / 4) * 5).is_multiple_of(11);
             let grain = noise(x / 3, y, seed) * 0.06;
             if seam || joint {
                 tint(base, 0.7)
@@ -250,14 +250,14 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
                 let d = (x as f32 - cx).abs().max((y as f32 - cy).abs());
                 if border {
                     tint(base, 0.8)
-                } else if (d as u32) % 2 == 0 {
+                } else if (d as u32).is_multiple_of(2) {
                     mix(base, [214, 176, 120, 255], 0.55)
                 } else {
                     mix(base, [190, 150, 98, 255], 0.5)
                 }
             }
             _ => {
-                if (x + (noise(x, 0, seed) * 2.0).abs() as u32) % 3 == 0 {
+                if (x + (noise(x, 0, seed) * 2.0).abs() as u32).is_multiple_of(3) {
                     tint(base, 0.74)
                 } else {
                     tint(base, 1.0 + n * 0.06)
@@ -266,7 +266,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
         },
         Style::Stone => {
             let cell = noise(x / 3, y / 3, seed);
-            let crack = x % 3 == 0 && noise(x, y / 3, seed ^ 9) > 0.3;
+            let crack = x.is_multiple_of(3) && noise(x, y / 3, seed ^ 9) > 0.3;
             if crack {
                 tint(base, 0.72)
             } else {
@@ -275,7 +275,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
         }
         Style::Brick => {
             let row = y / 3;
-            let mortar = y % 3 == 2 || (x + if row % 2 == 0 { 0 } else { 3 }) % 6 == 5;
+            let mortar = y % 3 == 2 || (x + if row.is_multiple_of(2) { 0 } else { 3 }) % 6 == 5;
             if mortar {
                 [186, 180, 170, 255]
             } else {
@@ -284,7 +284,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
         }
         Style::Shingle => {
             let row = y / 2;
-            let edge = y % 2 == 1 || (x + if row % 2 == 0 { 0 } else { 2 }) % 4 == 3;
+            let edge = y % 2 == 1 || (x + if row.is_multiple_of(2) { 0 } else { 2 }) % 4 == 3;
             if edge {
                 tint(base, 0.74)
             } else {
@@ -294,7 +294,7 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
         Style::Plaster => tint(base, 1.0 + n * 0.035 + if noise(x, y, seed ^ 3) > 0.92 { -0.12 } else { 0.0 }),
         Style::Scales => {
             let row = y / 2;
-            let sx = (x + if row % 2 == 0 { 0 } else { 1 }) % 3;
+            let sx = (x + if row.is_multiple_of(2) { 0 } else { 1 }) % 3;
             let k = if y % 2 == 1 {
                 0.8
             } else if sx == 1 {
@@ -313,19 +313,19 @@ fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgb
             }
         }
         Style::Membrane => {
-            let vein = (x + y) % 6 == 0 || x % 8 == 0;
+            let vein = (x + y).is_multiple_of(6) || x.is_multiple_of(8);
             if vein {
                 tint(base, 0.68)
             } else {
                 tint(base, 1.0 + n * 0.05)
             }
         }
-        Style::Fabric => tint(base, if (x + y) % 2 == 0 { 1.0 } else { 0.95 } + n * 0.02),
+        Style::Fabric => tint(base, if (x + y).is_multiple_of(2) { 1.0 } else { 0.95 } + n * 0.02),
         Style::Rubber => tint(base, 1.0 + n * 0.1),
         Style::Screen => {
             if border {
                 [20, 22, 26, 255]
-            } else if (x % 2 == 1) && ((y + x / 2) % 2 == 0) {
+            } else if (x % 2 == 1) && (y + x / 2).is_multiple_of(2) {
                 [70, 220, 210, 255]
             } else {
                 tint(base, 1.0 + n * 0.1)
@@ -386,6 +386,18 @@ pub fn texture_for(key: &str) -> Pixels {
     px
 }
 
+/// A 3D picture of a model the user saved as a template, with its texture if it has one.
+pub fn user_preview(geometry: &Path) -> Option<Pixels> {
+    let text = std::fs::read_to_string(geometry).ok()?;
+    let model = crate::geo::parse(&project::parse_json_lenient(&text).ok()?).ok()?;
+    if model.faces.is_empty() {
+        return None;
+    }
+    let tex = std::fs::read(geometry.with_extension("png")).ok().and_then(|b| Pixels::from_png(&b));
+    let view = crate::geo::View { yaw: 0.7, pitch: 0.38, zoom: 1.0 };
+    Some(crate::geo::render(&model, tex.as_ref(), 128, 128, view, &crate::geo::Options { ss: 3, floor: false, background: [0, 0, 0, 0], tight: true }))
+}
+
 /// A picture of the model itself, drawn in 3D from the front left.
 pub fn preview_icon(key: &str) -> Pixels {
     let model = geometry_json("preview", "model", key).ok().and_then(|g| crate::geo::parse(&g).ok());
@@ -399,7 +411,6 @@ pub fn preview_icon(key: &str) -> Pixels {
 pub struct UserTemplate {
     pub name: String,
     pub geometry_path: PathBuf,
-    pub texture_path: Option<PathBuf>,
 }
 
 pub fn list_user_templates(root: &Path) -> Vec<UserTemplate> {
@@ -419,8 +430,7 @@ pub fn list_user_templates(root: &Path) -> Vec<UserTemplate> {
             .file_name()
             .map(|n| n.to_string_lossy().trim_end_matches(".geo.json").trim_end_matches(".json").replace('_', " "))
             .unwrap_or_else(|| "My model".into());
-        let texture = path.with_extension("png");
-        out.push(UserTemplate { name, geometry_path: path, texture_path: texture.is_file().then_some(texture) });
+        out.push(UserTemplate { name, geometry_path: path });
     }
     out.sort_by_key(|x| x.name.to_lowercase());
     out
@@ -572,7 +582,8 @@ mod tests {
         let templates = list_user_templates(root.path());
         assert_eq!(templates.len(), 1);
         assert_eq!(templates[0].geometry_path, saved);
-        assert!(templates[0].texture_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(saved.with_extension("png").is_file(), "its texture is kept beside it");
+        assert!(user_preview(&saved).is_some(), "its tile shows the model");
     }
 }
 
