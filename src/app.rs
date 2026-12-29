@@ -1151,7 +1151,21 @@ impl AddonMakerApp {
     }
 
     fn picker(&mut self, ui: &mut Ui, ctx: &egui::Context, st: &mut PickerState, actions: &mut Vec<Action>) {
-        let cats = catalog();
+        let mut cats = catalog().to_vec();
+        let template_root = self.ws.as_ref().map(|ws| ws.root.clone());
+        if let Some(root) = &template_root {
+            let user_templates = crate::model_templates::list_user_templates(root);
+            if !user_templates.is_empty() {
+                cats.push(crate::picker::Category {
+                    name: "Your templates",
+                    entries: user_templates.into_iter().map(|t| crate::picker::Entry {
+                        name: Box::leak(t.name.into_boxed_str()),
+                        about: "Your saved Blockbench model. Select it to copy it into this add-on.",
+                        make: crate::picker::Make::UserModel(t.geometry_path),
+                    }).collect(),
+                });
+            }
+        }
         let q = st.search.trim().to_lowercase();
         let matches = |e: &crate::picker::Entry| q.is_empty() || e.name.to_lowercase().contains(&q) || e.about.to_lowercase().contains(&q);
         let tex: Vec<Vec<(TextureId, bool)>> =
@@ -1170,6 +1184,27 @@ impl AddonMakerApp {
             r.request_focus();
         }
         ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, Look::Outline, Some(Icon::Import), "Add my model template", 0.0, 34.0)
+                .on_hover_text("Import a Bedrock .geo.json model and optionally its PNG texture. It will be saved for reuse.")
+                .clicked()
+            {
+                if let Some(root) = &template_root {
+                    if let Some(geometry) = rfd::FileDialog::new().add_filter("Blockbench Bedrock geometry", &["json"]).pick_file() {
+                        let texture = rfd::FileDialog::new().add_filter("PNG texture (optional)", &["png"]).pick_file();
+                        match crate::model_templates::save_user_template(root, &geometry, texture.as_deref()) {
+                            Ok(path) => {
+                                self.toast(ctx, format!("Saved model template: {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
+                                ctx.request_repaint();
+                            }
+                            Err(e) => self.toast(ctx, e, true),
+                        }
+                    }
+                }
+            }
+            ui.label(RichText::new("Keep your favourite models here and reuse them in any add-on.").size(12.5).color(MUTED));
+        });
+        ui.add_space(6.0);
         // Ayub asked for no material choice here: tools, weapons and armor start as iron, and the
         // editor changes their stats and texture.
         ui.add_space(4.0);
