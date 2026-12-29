@@ -36,7 +36,7 @@ jobs:
           Copy-Item target/release/fire-maker.exe dist/fire-maker.exe
           $makensis = "$env:ProgramFiles(x86)\NSIS\makensis.exe"
           if (!(Test-Path $makensis)) { $makensis = "makensis" }
-          & $makensis -V2 "-DVERSION=$version" "-DSRCEXE=../dist/fire-maker.exe" "-DOUTDIR=../dist" installer/fire-maker.nsi
+          & $makensis -V2 "-DVERSION=$version" "-DSRCEXE=dist/fire-maker.exe" "-DOUTDIR=dist" installer/fire-maker.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload EXE files
