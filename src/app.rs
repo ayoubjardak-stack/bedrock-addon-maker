@@ -423,8 +423,9 @@ impl AddonMakerApp {
             st.library = root.join("library");
         }
         crate::gameart::start_search(config.game_art.clone());
-        let blockbench_url = egui_webview::Url::parse("https://web.blockbench.net/").expect("valid Blockbench URL");
-        let blockbench_source = egui_webview::WebViewSource::Url(blockbench_url);
+        let blockbench_source = egui_webview::WebViewSource::Html(
+            "<!doctype html><html><body style='margin:0;background:#171717;color:#ddd;font:16px sans-serif;display:grid;place-items:center;height:100vh'><div style='text-align:center'><h2>Blockbench workspace</h2><p>Choose Edit in Blockbench from a model's 3D Preview tab to open it here.</p></div></body></html>".to_string(),
+        );
         let (blockbench, blockbench_error) = match egui_webview::WebViewInstance::new(
             ctx,
             egui::Id::new("fire-maker-blockbench"),
