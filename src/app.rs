@@ -141,6 +141,15 @@ struct Config {
     /// Let the in-app agent install packs into this PC's Minecraft folder.
     #[serde(default)]
     ai_allow_install: bool,
+    /// The welcome screen was shown.
+    #[serde(default)]
+    welcomed: bool,
+    /// An add-on was put in Minecraft with Test in game at least once.
+    #[serde(default)]
+    tested_once: bool,
+    /// The Getting started steps on the Creator screen are hidden.
+    #[serde(default)]
+    hide_guide: bool,
 }
 
 /// Where the updater is.
@@ -244,6 +253,8 @@ enum Dialog {
     Deleted,
     /// Make a material set in this add-on.
     MaterialSet(String, crate::sets::SetForm),
+    /// The first screen a new person sees.
+    Welcome,
 }
 
 /// The AI helper while it works, and what it did.
@@ -1277,6 +1288,10 @@ impl AddonMakerApp {
                         }
                         Some(dir) => match crate::install::install(&addon, &dir) {
                             Ok((bp, _)) => {
+                                if !self.config.tested_once {
+                                    self.config.tested_once = true;
+                                    self.config.save();
+                                }
                                 self.dialog = Dialog::Message(
                                     "Installed for testing".into(),
                                     format!(
@@ -1766,6 +1781,69 @@ impl AddonMakerApp {
 
     // ---------------------------------------------------------------- creator (main menu)
 
+    /// Getting started: the three steps from an empty add-on to one in the game and shared,
+    /// with a button for the next one. It goes away once all are done, or when hidden.
+    fn guide(&mut self, ui: &mut Ui, addon: &Addon, actions: &mut Vec<Action>) {
+        if self.config.hide_guide {
+            return;
+        }
+        let exported = self.ws.as_ref().is_some_and(|w| !w.exported_files().is_empty());
+        let steps = [
+            (addon.meta.part_count() > 0, "Add something", "Pick an item, block or mob from the pictures."),
+            (self.config.tested_once, "Try it in Minecraft", "Test in game puts the add-on in Minecraft on this PC."),
+            (exported, "Share it", "Export makes a .mcaddon file you can send or open on any device."),
+        ];
+        if steps.iter().all(|s| s.0) {
+            return;
+        }
+        let next = steps.iter().position(|s| !s.0).unwrap_or(0);
+        Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(14).inner_margin(Margin::same(14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("GETTING STARTED").font(FontId::monospace(14.0)).color(TEXT).strong());
+                ui.label(RichText::new(format!("{} of 3 done", steps.iter().filter(|s| s.0).count())).color(MUTED).size(12.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new("Hide").size(12.5).color(MUTED)).frame(false))
+                        .on_hover_text("You can show it again in Settings")
+                        .clicked()
+                    {
+                        self.config.hide_guide = true;
+                        self.config.save();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (i, (done, title, text)) in steps.iter().enumerate() {
+                    let color = if *done {
+                        Color32::from_rgb(90, 200, 120)
+                    } else if i == next {
+                        accent()
+                    } else {
+                        MUTED
+                    };
+                    ui.vertical(|ui| {
+                        ui.set_width(250.0);
+                        ui.label(RichText::new(format!("{} {title}", if *done { "✔" } else { "○" })).color(color).strong());
+                        ui.add(egui::Label::new(RichText::new(*text).color(MUTED).size(12.5)).wrap());
+                        if i == next {
+                            let (label, action) = match i {
+                                0 => ("Add an item", Action::AddTo(addon.slug.clone(), Part::Item)),
+                                1 => ("Test in game", Action::Install(addon.slug.clone())),
+                                _ => ("Export", Action::Export(addon.slug.clone())),
+                            };
+                            if button(ui, Look::Filled, None, label, 0.0, 32.0).clicked() {
+                                actions.push(action);
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+    }
+
     /// The add-on the Creator screen shows: the selected one, or the newest.
     fn current_slug(&self) -> Option<String> {
         let ws = self.ws.as_ref()?;
@@ -1850,6 +1928,7 @@ impl AddonMakerApp {
             }
         });
         ui.add_space(14.0);
+        self.guide(ui, &addon, actions);
 
         if addon.meta.part_count() == 0 {
             self.empty_addon(ui, &slug, actions);
@@ -2322,6 +2401,19 @@ impl AddonMakerApp {
         ui.add_space(6.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(720.0);
+            section(ui, "Help");
+            ui.label(RichText::new("New to Fire Maker? The welcome screen and the Getting started steps walk you through your first add-on.").color(MUTED));
+            ui.horizontal(|ui| {
+                if button(ui, Look::Outline, None, "Show the welcome again", 0.0, 34.0).clicked() {
+                    self.dialog = Dialog::Welcome;
+                }
+                if self.config.hide_guide && button(ui, Look::Outline, None, "Show Getting started", 0.0, 34.0).clicked() {
+                    self.config.hide_guide = false;
+                    self.config.save();
+                    self.toast(ctx, "Getting started is back on the Creator screen", false);
+                }
+            });
+            ui.add_space(10.0);
             section(ui, "Workspace");
             ui.label(RichText::new("Where your add-ons are kept.").color(MUTED));
             let root = self.ws.as_ref().map(|w| w.root.clone()).unwrap_or_default();
@@ -3246,6 +3338,64 @@ impl AddonMakerApp {
                     None => {}
                 }
             }
+            Dialog::Welcome => {
+                let resp = modal_w(ctx, "welcome", "Welcome to Fire Maker", 520.0, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Make your own Minecraft Bedrock add-ons: new items, weapons, armor, blocks, mobs and recipes. You pick things from pictures and change them with switches, so you don't need to write any code.")
+                                .color(TEXT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(10.0);
+                    for (n, title, text) in [
+                        ("1", "Add things", "Choose an item, block or mob from the pictures, then change its name, look and powers."),
+                        ("2", "Test in game", "One button puts your add-on in Minecraft on this PC so you can try it in a world."),
+                        ("3", "Share it", "Export makes a .mcaddon file. Opening it on any device adds it to Minecraft."),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 14.0, accent());
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n, FontId::proportional(15.0), Color32::BLACK);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(title).color(TEXT).strong());
+                                ui.add(egui::Label::new(RichText::new(text).color(MUTED).size(13.0)).wrap());
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Fire Maker keeps a backup before big changes, and deleted add-ons can be brought back for 30 days.")
+                            .color(MUTED)
+                            .size(12.5),
+                    );
+                    ui.add_space(12.0);
+                    let mut out = None;
+                    ui.horizontal(|ui| {
+                        if button(ui, Look::Filled, Some(Icon::Plus), "Make my first item", 0.0, 40.0).clicked() {
+                            out = Some(1);
+                        }
+                        if button(ui, Look::Outline, Some(Icon::Sparkle), "Make with AI", 0.0, 40.0).clicked() {
+                            out = Some(2);
+                        }
+                        if button(ui, Look::Ghost, None, "Look around first", 0.0, 40.0).clicked() {
+                            out = Some(3);
+                        }
+                    });
+                    out
+                });
+                if let Some(choice) = resp {
+                    self.config.welcomed = true;
+                    self.config.save();
+                    keep = false;
+                    match choice {
+                        1 => actions.push(Action::NewAddonNow),
+                        2 => next = Some(Dialog::Ai(String::new())),
+                        _ => {}
+                    }
+                }
+            }
             Dialog::MaterialSet(slug, form) => {
                 let resp = modal(ctx, "material_set", "Make a material set", |ui| {
                     ui.add(
@@ -3479,6 +3629,10 @@ impl AddonMakerApp {
             }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !matches!(dialog, Dialog::None) {
+            if matches!(dialog, Dialog::Welcome) {
+                self.config.welcomed = true;
+                self.config.save();
+            }
             keep = false;
         }
         self.dialog = match next {
@@ -4057,6 +4211,9 @@ impl eframe::App for AddonMakerApp {
             }
         }
 
+        if !self.config.welcomed && matches!(self.dialog, Dialog::None) && self.ws.is_some() {
+            self.dialog = Dialog::Welcome;
+        }
         self.sidebar(ui, &mut actions);
         if self.tab == Tab::Creator && matches!(self.view, View::Home) && self.show_details {
             self.details(ui, &mut actions);
