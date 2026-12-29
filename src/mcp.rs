@@ -80,6 +80,91 @@ fn b64(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+
+
+fn url_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn github_name(s: &str, label: &str) -> Result<String, String> {
+    if s.is_empty() || s.len() > 100 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) || s == "." || s == ".." {
+        return Err(format!("Invalid GitHub {label}."));
+    }
+    Ok(s.to_string())
+}
+
+fn github_ref(s: &str) -> Result<String, String> {
+    if s.is_empty() || s.len() > 200 || s.starts_with('/') || s.contains("..")
+        || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+    {
+        return Err("Invalid GitHub branch or tag name.".into());
+    }
+    Ok(s.to_string())
+}
+
+/// GitHub's public REST API is called on a separate thread so synchronous MCP tools
+/// can safely use it even when the embedded agent is running inside Tokio.
+fn github_get(url: String) -> Result<Value, String> {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .user_agent(concat!("FireMaker/", env!("CARGO_PKG_VERSION")))
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let response = client.get(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .send().await.map_err(|_| "Couldn't reach GitHub. Check your internet connection.".to_string())?;
+            let status = response.status();
+            let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+            if bytes.len() > 2 * 1024 * 1024 {
+                return Err("GitHub response was too large (2 MB limit).".into());
+            }
+            if !status.is_success() {
+                let detail: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let message = detail["message"].as_str().unwrap_or("No additional details.");
+                return Err(match status.as_u16() {
+                    401 | 403 => format!("GitHub denied this request or its public API rate limit was reached: {message}"),
+                    404 => format!("GitHub repository or file was not found: {message}"),
+                    code => format!("GitHub returned HTTP {code}: {message}"),
+                });
+            }
+            serde_json::from_slice(&bytes).map_err(|e| format!("GitHub returned invalid JSON: {e}"))
+        })
+    }).join().map_err(|_| "The GitHub request thread stopped unexpectedly.".to_string())?
+}
+
+fn repo_args(a: &Value) -> Result<(String, String), String> {
+    Ok((
+        github_name(need(a, "owner")?, "owner")?,
+        github_name(need(a, "repo")?, "repository name")?,
+    ))
+}
+
+fn safe_pack_relative(path: &str) -> Result<PathBuf, String> {
+    if path.trim().is_empty() || path.contains('\\') || path.starts_with('/') || path.contains('\0') {
+        return Err("Give a pack-relative path such as scripts/main.js. Absolute paths and backslashes are not allowed.".into());
+    }
+    let mut out = PathBuf::new();
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            return Err("The file path must stay inside BP or RP; empty, dot, parent and drive segments are not allowed.".into());
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
 fn summary(a: &Addon) -> Value {
     json!({
         "addon": a.slug,
@@ -112,10 +197,44 @@ pub fn tools() -> Value {
         { "name": "set_texture", "description": "Sets the texture of an item, block or entity: a texture library name (see list_templates) or a png as base64. label picks which texture, like Top, Sides, Bottom or Worn.", "inputSchema": s(json!({ "addon": addon, "part": { "type": "string" }, "id": { "type": "string" }, "library": { "type": "string" }, "png_base64": { "type": "string" }, "label": { "type": "string" } }), &["addon", "part", "id"]) },
         { "name": "add_tick_function", "description": "Adds a function that runs every game tick, with its commands (one per line, no slash).", "inputSchema": s(json!({ "addon": addon, "name": { "type": "string" }, "commands": { "type": "string" } }), &["addon", "name"]) },
         { "name": "set_pack", "description": "Changes the add-on's name, description or version, or turns scripts on or off.", "inputSchema": s(json!({ "addon": addon, "name": { "type": "string" }, "description": { "type": "string" }, "version": { "type": "string", "description": "Like 1.2.0" }, "scripts": { "type": "boolean" } }), &["addon"]) },
+
+        { "name": "list_pack_files", "description": "Lists files inside an add-on's BP or RP pack. Use this to inspect the real project before editing it.", "inputSchema": s(json!({ "addon": addon, "pack": { "type": "string", "enum": ["BP", "RP"] } }), &["addon", "pack"]) },
+        { "name": "read_pack_file", "description": "Reads a text file from BP or RP. Use it to inspect scripts, manifests, loot tables, spawn rules, models, animations, render controllers, functions, language files and other pack resources.", "inputSchema": s(json!({ "addon": addon, "pack": { "type": "string", "enum": ["BP", "RP"] }, "path": { "type": "string", "description": "Path relative to the selected pack, e.g. scripts/main.js or items/ruby_sword.json." } }), &["addon", "pack", "path"]) },
+        { "name": "write_pack_file", "description": "Creates or updates a text file inside BP or RP. Supports JSON, JavaScript, mcfunction, language, material, properties and text files. Existing files are backed up automatically before being overwritten. Never writes outside the add-on's selected pack.", "inputSchema": s(json!({ "addon": addon, "pack": { "type": "string", "enum": ["BP", "RP"] }, "path": { "type": "string" }, "content": { "type": "string" } }), &["addon", "pack", "path", "content"]) },
+        { "name": "github_search_repositories", "description": "Searches public GitHub repositories for Minecraft Bedrock add-on examples, Script API references, tools and community projects. Read-only; no GitHub token is required.", "inputSchema": s(json!({ "query": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 10 } }), &["query"]) },
+        { "name": "github_list_repo_tree", "description": "Lists the files in a public GitHub repository, optionally at a branch or tag. Use this to find relevant examples before reading files.", "inputSchema": s(json!({ "owner": { "type": "string" }, "repo": { "type": "string" }, "ref": { "type": "string", "description": "Optional branch, tag or commit; the default branch is used when omitted." } }), &["owner", "repo"]) },
+        { "name": "github_read_repo_file", "description": "Reads a text file from a public GitHub repository. Use this for source examples and documentation. The tool is read-only and limits each file to 200 KB.", "inputSchema": s(json!({ "owner": { "type": "string" }, "repo": { "type": "string" }, "path": { "type": "string" }, "ref": { "type": "string" } }), &["owner", "repo", "path"]) },
         { "name": "check_addon", "description": "Finds problems: broken JSON, missing textures, ids that don't exist.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
         { "name": "export_addon", "description": "Exports the add-on as a .mcaddon file and returns its path.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
         { "name": "install_addon", "description": "Copies the add-on into Minecraft's development packs for testing, on this computer.", "inputSchema": s(json!({ "addon": addon }), &["addon"]) },
     ])
+}
+
+
+
+/// Capabilities granted specifically to the in-app AI agent.
+/// Public GitHub access and higher-impact actions are opt-in in Settings.
+#[derive(Clone, Default)]
+pub struct ToolAccess {
+    pub github_read: bool,
+    pub delete_parts: bool,
+    pub export: bool,
+    pub install: bool,
+}
+
+pub fn tools_for_access(access: &ToolAccess) -> Value {
+    let Value::Array(all) = tools() else { return json!([]) };
+    let visible: Vec<Value> = all.into_iter().filter(|t| {
+        let name = t["name"].as_str().unwrap_or("");
+        match name {
+            "delete_part" => access.delete_parts,
+            "export_addon" => access.export,
+            "install_addon" => access.install,
+            "github_search_repositories" | "github_list_repo_tree" | "github_read_repo_file" => access.github_read,
+            _ => true,
+        }
+    }).collect();
+    json!(visible)
 }
 
 impl Server {
@@ -162,6 +281,71 @@ impl Server {
             v["note"] = json!("This add-on uses scripts.");
         }
         Ok(v)
+    }
+
+
+    fn pack_file_path(&self, slug: &str, pack: &str, relative: &str, create_parent: bool) -> Result<(Addon, PathBuf, PathBuf), String> {
+        let pack = match pack {
+            "BP" | "bp" | "behavior" | "behavior_pack" => "BP",
+            "RP" | "rp" | "resource" | "resource_pack" => "RP",
+            _ => return Err("Pack must be BP (Behavior Pack) or RP (Resource Pack).".into()),
+        };
+        let rel = safe_pack_relative(relative)?;
+        let addon = self.addon(slug)?;
+        let root = std::fs::canonicalize(addon.dir.join(pack)).map_err(|e| format!("Couldn't open {pack}: {e}"))?;
+        let target = root.join(&rel);
+
+        let parent_rel = rel.parent().unwrap_or_else(|| std::path::Path::new(""));
+        let mut parent = root.clone();
+        for component in parent_rel.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err("Invalid pack file path.".into());
+            };
+            parent.push(name);
+            if parent.exists() {
+                let meta = std::fs::symlink_metadata(&parent).map_err(|e| e.to_string())?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err("Pack paths cannot pass through symlinks or non-directory files.".into());
+                }
+            } else if create_parent {
+                std::fs::create_dir(&parent).map_err(|e| format!("Couldn't create pack folder: {e}"))?;
+            } else {
+                return Err("That folder does not exist in the pack.".into());
+            }
+        }
+        let parent_real = std::fs::canonicalize(&parent).map_err(|e| e.to_string())?;
+        if !parent_real.starts_with(&root) {
+            return Err("The requested path resolves outside the selected pack.".into());
+        }
+        if target.exists() {
+            let meta = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("The requested path is not a regular file (symlinks are not allowed).".into());
+            }
+            let actual = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
+            if !actual.starts_with(&root) {
+                return Err("The requested file resolves outside the selected pack.".into());
+            }
+        } else if !create_parent {
+            return Err("That file does not exist.".into());
+        }
+        Ok((addon, root, target))
+    }
+
+    pub fn call_with_access(&mut self, name: &str, a: &Value, access: &ToolAccess) -> Out {
+        if name == "delete_part" && !access.delete_parts {
+            return Err("AI access to deleting add-on parts is disabled. Enable it in Settings > AI helper if you really need it.".into());
+        }
+        if name == "export_addon" && !access.export {
+            return Err("AI access to exporting add-ons is disabled. Enable it in Settings > AI helper to allow this.".into());
+        }
+        if name == "install_addon" && !access.install {
+            return Err("AI access to installing add-ons in Minecraft is disabled. Enable it in Settings > AI helper to allow this.".into());
+        }
+        if name.starts_with("github_") && !access.github_read {
+            return Err("Public GitHub research is disabled. Enable it in Settings > AI helper to allow read-only GitHub access.".into());
+        }
+        self.call(name, a)
     }
 
     pub fn call(&mut self, name: &str, a: &Value) -> Out {
@@ -337,6 +521,115 @@ impl Server {
                 }
                 self.ws.save_settings(&slug, &m)?;
                 Ok(summary(&self.addon(&slug)?))
+            }
+
+            "list_pack_files" => {
+                let slug = self.slug(a)?;
+                let addon = self.addon(&slug)?;
+                let pack = match need(a, "pack")? {
+                    "BP" | "bp" | "behavior" | "behavior_pack" => "BP",
+                    "RP" | "rp" | "resource" | "resource_pack" => "RP",
+                    _ => return Err("Pack must be BP or RP.".into()),
+                };
+                let files = crate::project::list_files(&addon.dir.join(pack));
+                let result: Vec<String> = files.iter().take(500).filter_map(|p| p.strip_prefix(addon.dir.join(pack)).ok())
+                    .map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+                Ok(json!({ "pack": pack, "files": result, "total": files.len(), "truncated": files.len() > 500 }))
+            }
+            "read_pack_file" => {
+                let slug = self.slug(a)?;
+                let pack = need(a, "pack")?;
+                let relative = need(a, "path")?;
+                let (_addon, _root, path) = self.pack_file_path(&slug, pack, relative, false)?;
+                let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+                if meta.len() > 1024 * 1024 {
+                    return Err("That file is larger than the 1 MB text-read limit.".into());
+                }
+                let content = std::fs::read_to_string(&path).map_err(|_| "That file is not valid UTF-8 text.".to_string())?;
+                Ok(json!({ "path": relative, "content": content, "bytes": meta.len() }))
+            }
+            "write_pack_file" => {
+                let slug = self.slug(a)?;
+                let pack = need(a, "pack")?;
+                let relative = need(a, "path")?;
+                let content = a.get("content").and_then(Value::as_str).ok_or("\"content\" must be text.")?;
+                if content.len() > 1024 * 1024 {
+                    return Err("Pack files are limited to 1 MB per write.".into());
+                }
+                let ext = relative.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                if !["json", "js", "mcfunction", "lang", "txt", "material", "properties", "molang"].contains(&ext.as_str()) {
+                    return Err("Only text pack files are supported (.json, .js, .mcfunction, .lang, .txt, .material, .properties, .molang).".into());
+                }
+                let (addon, _root, path) = self.pack_file_path(&slug, pack, relative, true)?;
+                let existed = path.exists();
+                let backup = if existed {
+                    let pack_name = if pack.eq_ignore_ascii_case("rp") || pack.to_ascii_lowercase().contains("resource") { "RP" } else { "BP" };
+                    let rel = safe_pack_relative(relative)?;
+                    let backup = addon.dir.join(".firemaker-agent-backups").join(pack_name).join(rel);
+                    if let Some(parent) = backup.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    std::fs::copy(&path, &backup).map_err(|e| format!("Couldn't back up the existing file: {e}"))?;
+                    Some(backup.display().to_string())
+                } else {
+                    None
+                };
+                std::fs::write(&path, content).map_err(|e| e.to_string())?;
+                Ok(json!({ "written": path.display().to_string(), "created": !existed, "backup": backup }))
+            }
+            "github_search_repositories" => {
+                let query = need(a, "query")?;
+                if query.len() > 180 {
+                    return Err("GitHub search queries are limited to 180 characters.".into());
+                }
+                let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10);
+                let url = format!("https://api.github.com/search/repositories?q={}&per_page={limit}&sort=updated", url_component(query));
+                let result = github_get(url)?;
+                let repos: Vec<Value> = result["items"].as_array().into_iter().flatten().take(limit as usize).map(|r| json!({
+                    "full_name": r["full_name"],
+                    "description": r["description"],
+                    "html_url": r["html_url"],
+                    "default_branch": r["default_branch"],
+                    "language": r["language"],
+                    "stars": r["stargazers_count"]
+                })).collect();
+                Ok(json!({ "repositories": repos, "total_count": result["total_count"] }))
+            }
+            "github_list_repo_tree" => {
+                let (owner, repo) = repo_args(a)?;
+                let branch = match arg(a, "ref") {
+                    Some(r) => github_ref(r)?,
+                    None => {
+                        let meta = github_get(format!("https://api.github.com/repos/{owner}/{repo}"))?;
+                        github_ref(meta["default_branch"].as_str().ok_or("GitHub did not return a default branch.")?)?
+                    }
+                };
+                let tree = github_get(format!("https://api.github.com/repos/{owner}/{repo}/git/trees/{}?recursive=1", url_component(&branch)))?;
+                let entries: Vec<Value> = tree["tree"].as_array().into_iter().flatten().filter(|x| x["type"] == "blob").take(300).map(|x| json!({
+                    "path": x["path"], "size": x["size"]
+                })).collect();
+                Ok(json!({ "repository": format!("{owner}/{repo}"), "ref": branch, "files": entries, "truncated": tree["truncated"].as_bool().unwrap_or(false) || tree["tree"].as_array().is_some_and(|a| a.len() > 300) }))
+            }
+            "github_read_repo_file" => {
+                let (owner, repo) = repo_args(a)?;
+                let raw_path = need(a, "path")?;
+                let path = safe_pack_relative(raw_path)?;
+                let encoded_path = path.to_string_lossy().split('/').map(url_component).collect::<Vec<_>>().join("/");
+                let url = match arg(a, "ref") {
+                    Some(r) => format!("https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}?ref={}", url_component(&github_ref(r)?)),
+                    None => format!("https://api.github.com/repos/{owner}/{repo}/contents/{encoded_path}"),
+                };
+                let file = github_get(url)?;
+                if file["type"] != "file" || file["encoding"] != "base64" {
+                    return Err("That GitHub path is not a regular base64-encoded text file.".into());
+                }
+                let encoded = file["content"].as_str().ok_or("GitHub returned no file content.")?;
+                let bytes = b64(encoded)?;
+                if bytes.len() > 200 * 1024 {
+                    return Err("GitHub file is larger than the 200 KB read limit.".into());
+                }
+                let content = String::from_utf8(bytes).map_err(|_| "That GitHub file is not UTF-8 text.".to_string())?;
+                Ok(json!({ "repository": format!("{owner}/{repo}"), "path": raw_path, "ref": file["html_url"], "content": content }))
             }
             "check_addon" => {
                 let addon = self.addon(&self.slug(a)?)?;
