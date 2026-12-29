@@ -1056,18 +1056,160 @@ impl PartEditor {
     }
 }
 
-fn find_geometry(addon: &Addon, id: &str) -> Option<(Vec<String>, [u32; 2])> {
+fn find_geometry_path(addon: &Addon, id: &str) -> Option<std::path::PathBuf> {
     let dir = addon.rp_dir().join("models");
     for rel in crate::project::list_files(&dir) {
-        if let Ok(text) = std::fs::read_to_string(dir.join(rel)) {
-            if let Ok((gid, bones, size)) = content::read_geometry(&crate::project::strip_comments(&text)) {
-                if gid == id {
-                    return Some((bones, size));
-                }
+        let path = dir.join(rel);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if content::read_geometry(&crate::project::strip_comments(&text)).is_ok_and(|(gid, _, _)| gid == id) {
+                return Some(path);
             }
         }
     }
     None
+}
+
+fn find_geometry(addon: &Addon, id: &str) -> Option<(Vec<String>, [u32; 2])> {
+    let path = find_geometry_path(addon, id)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let (_, bones, size) = content::read_geometry(&crate::project::strip_comments(&text)).ok()?;
+    Some((bones, size))
+}
+
+fn json_vec3(v: &Value) -> Option<[f32; 3]> {
+    let a = v.as_array()?;
+    if a.len() < 3 {
+        return None;
+    }
+    Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32])
+}
+
+/// Draws an interactive isometric preview of Bedrock geometry.
+fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, yaw: &mut f32, pitch: &mut f32) {
+    let Some(path) = find_geometry_path(addon, id) else {
+        ui.label(RichText::new("The model geometry file could not be found.").color(DANGER));
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        ui.label(RichText::new("The model geometry file could not be read.").color(DANGER));
+        return;
+    };
+    let Ok(data) = crate::project::parse_json_lenient(&text) else {
+        ui.label(RichText::new("The model geometry JSON is invalid.").color(DANGER));
+        return;
+    };
+    let Some(geometries) = data["minecraft:geometry"].as_array() else {
+        ui.label(RichText::new("No Bedrock geometry was found in this file.").color(DANGER));
+        return;
+    };
+
+    let mut source_cubes = Vec::new();
+    for geometry in geometries {
+        if let Some(bones) = geometry["bones"].as_array() {
+            for bone in bones {
+                if let Some(items) = bone["cubes"].as_array() {
+                    for cube in items {
+                        if let (Some(origin), Some(size)) = (json_vec3(&cube["origin"]), json_vec3(&cube["size"])) {
+                            source_cubes.push((origin, size));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if source_cubes.is_empty() {
+        ui.label(RichText::new("This geometry has no cubes to preview.").color(MUTED));
+        return;
+    }
+
+    let view_h = ui.available_height().clamp(250.0, 420.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), view_h), egui::Sense::drag());
+    if response.dragged() {
+        let delta = ui.input(|i| i.pointer.delta());
+        *yaw += delta.x * 0.012;
+        *pitch = (*pitch + delta.y * 0.008).clamp(-1.1, 1.1);
+        ui.ctx().request_repaint();
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 12.0, Color32::from_rgb(22, 26, 32));
+    painter.rect_stroke(rect, 12.0, Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+
+    let cy = yaw.cos();
+    let sy = yaw.sin();
+    let cp = pitch.cos();
+    let sp = pitch.sin();
+    let project = |point: [f32; 3]| {
+        let rx = point[0] * cy - point[2] * sy;
+        let rz = point[0] * sy + point[2] * cy;
+        let ry = point[1] * cp - rz * sp;
+        let depth = point[1] * sp + rz * cp;
+        [rx, -ry, depth]
+    };
+
+    let mut projected: Vec<(f32, [[f32; 3]; 8])> = Vec::new();
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (origin, size) in source_cubes {
+        let x = origin[0];
+        let y = origin[1];
+        let z = origin[2];
+        let w = size[0];
+        let h = size[1];
+        let d = size[2];
+        let points = [
+            [x, y, z],
+            [x + w, y, z],
+            [x + w, y + h, z],
+            [x, y + h, z],
+            [x, y, z + d],
+            [x + w, y, z + d],
+            [x + w, y + h, z + d],
+            [x, y + h, z + d],
+        ].map(project);
+        for point in &points {
+            min_x = min_x.min(point[0]);
+            max_x = max_x.max(point[0]);
+            min_y = min_y.min(point[1]);
+            max_y = max_y.max(point[1]);
+        }
+        let depth = points.iter().map(|point| point[2]).sum::<f32>() / 8.0;
+        projected.push((depth, points));
+    }
+    projected.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let span_x = (max_x - min_x).max(1.0);
+    let span_y = (max_y - min_y).max(1.0);
+    let scale = ((rect.width() - 56.0) / span_x).min((rect.height() - 72.0) / span_y).max(1.0);
+    let center = rect.center() + egui::vec2(0.0, -5.0);
+    let map = |point: [f32; 3]| {
+        egui::pos2(
+            center.x + (point[0] - (min_x + max_x) * 0.5) * scale,
+            center.y + (point[1] - (min_y + max_y) * 0.5) * scale,
+        )
+    };
+    for (_, points) in projected {
+        let draw_face = |indices: [usize; 4], color: Color32| {
+            let vertices = indices.map(|i| map(points[i]));
+            painter.add(egui::Shape::convex_polygon(
+                vertices.to_vec(),
+                color,
+                Stroke::new(1.0, Color32::from_rgb(28, 32, 38)),
+            ));
+        };
+        draw_face([4, 5, 6, 7], Color32::from_rgb(82, 135, 190));
+        draw_face([1, 5, 6, 2], Color32::from_rgb(52, 91, 139));
+        draw_face([3, 2, 6, 7], Color32::from_rgb(142, 181, 222));
+    }
+    painter.text(
+        rect.left_bottom() + egui::vec2(14.0, -12.0),
+        egui::Align2::LEFT_BOTTOM,
+        "Drag to rotate · geometry preview",
+        FontId::proportional(12.0),
+        MUTED,
+    );
 }
 
 /// Lets you pick a Blockbench .geo.json and copies it into the resource pack.
