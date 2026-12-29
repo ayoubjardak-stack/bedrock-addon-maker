@@ -539,7 +539,7 @@ impl Server {
                     _ => return Err("Pack must be BP or RP.".into()),
                 };
                 let files = crate::project::list_files(&addon.dir.join(pack));
-                let result: Vec<String> = files.iter().take(500).filter_map(|p| p.strip_prefix(addon.dir.join(pack)).ok())
+                let result: Vec<String> = files.iter().take(500)
                     .map(|p| p.to_string_lossy().replace('\\', "/")).collect();
                 Ok(json!({ "pack": pack, "files": result, "total": files.len(), "truncated": files.len() > 500 }))
             }
