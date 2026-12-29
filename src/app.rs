@@ -1037,6 +1037,35 @@ impl AddonMakerApp {
                             }
                             self.open_editor(&slug, PartDef::Entity(x), true);
                         }
+                        Make::Model(key) => {
+                            let Some(addon) = ws.get(&slug).cloned() else { continue };
+                            let Some(template) = crate::model_templates::preset(key) else {
+                                self.toast(ctx, "That model template is not available.", true);
+                                continue;
+                            };
+                            let mut entity = crate::picker::entity("animal");
+                            entity.display_name = template.name.to_string();
+                            entity.id = free_id(&addon, Part::Entity, &entity.display_name);
+                            match crate::model_templates::install_preset(&addon, &mut entity, key) {
+                                Ok(()) => self.open_editor(&slug, PartDef::Entity(entity), true),
+                                Err(e) => self.toast(ctx, e, true),
+                            }
+                        }
+                        Make::UserModel(path) => {
+                            let Some(addon) = ws.get(&slug).cloned() else { continue };
+                            let mut entity = crate::picker::entity("animal");
+                            entity.display_name = path.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("Custom model")
+                                .trim_end_matches(".geo.json")
+                                .trim_end_matches(".json")
+                                .replace('_', " ");
+                            entity.id = free_id(&addon, Part::Entity, &entity.display_name);
+                            match crate::model_templates::install_user_template(&addon, &mut entity, &path) {
+                                Ok(()) => self.open_editor(&slug, PartDef::Entity(entity), true),
+                                Err(e) => self.toast(ctx, e, true),
+                            }
+                        }
                         Make::Recipe(kind) => self.open_editor(&slug, PartDef::Recipe(crate::picker::recipe(*kind)), true),
                         Make::Tick => {
                             self.view = View::Home;
