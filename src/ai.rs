@@ -304,7 +304,7 @@ async fn run_openai(setup: &Setup, mut server: Server, prompt: String, addon: Op
             messages.push(serde_json::json!({ "role": "tool", "tool_call_id": c["id"], "content": content }));
         }
     }
-    Err("Stopped after 40 steps. What was made so far is saved.".into())
+    Err("Stopped after 80 steps. What was made so far is saved.".into())
 }
 
 /// Sends one tiny request to see that the key and model work.
@@ -424,7 +424,7 @@ mod tests {
         api.push_api_error(401, anthropic::types::shared::ErrorType::Authentication, "invalid x-api-key");
         let (tx, _rx) = channel();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &tx)).unwrap_err();
+        let err = rt.block_on(run(api.client(), MODEL, server, "hi".into(), None, &ToolAccess::default(), &tx)).unwrap_err();
         assert!(err.contains("refused the API key"), "{err}");
     }
 
