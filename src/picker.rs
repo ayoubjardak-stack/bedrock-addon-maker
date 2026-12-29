@@ -32,12 +32,14 @@ pub enum Make {
     UserModel(PathBuf),
 }
 
+#[derive(Clone)]
 pub struct Entry {
     pub name: &'static str,
     pub about: &'static str,
     pub make: Make,
 }
 
+#[derive(Clone)]
 pub struct Category {
     pub name: &'static str,
     pub entries: Vec<Entry>,
