@@ -139,7 +139,7 @@ pub fn geometry_json(namespace: &str, entity_id: &str, key: &str) -> Result<Valu
         json!({
             "origin": c.origin,
             "size": c.size,
-            "uv": [((i % 4) * 64) as u32, ((i / 4) * 32) as u32]
+            "uv": [((i % 2) * 128) as u32, ((i / 2) * 32) as u32]
         })
     }).collect();
     Ok(json!({
