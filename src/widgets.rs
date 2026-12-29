@@ -131,7 +131,7 @@ fn minecraft_ui_texture(icon: Icon) -> Option<&'static str> {
 
 pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
     if let Some(key) = minecraft_ui_texture(icon) {
-        if let Some(texture) = crate::gameart::ui_icon(&p.ctx(), key) {
+        if let Some(texture) = crate::gameart::ui_icon(p.ctx(), key) {
             p.image(texture, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             return;
         }
