@@ -237,8 +237,11 @@ mod tests {
         let path = a.bp_dir().join("manifest.json");
         let mut manifest = read_json(&path).unwrap();
         let module_uuid = manifest["modules"][0]["uuid"].clone();
-        manifest["modules"][0]["uuid"] = serde_json::Value::String(uuid::Uuid::new_v4().to_string());
-        manifest["modules"][1]["uuid"] = module_uuid;
+        manifest["modules"].as_array_mut().unwrap().push(serde_json::json!({
+            "type": "data",
+            "uuid": module_uuid,
+            "version": [1, 0, 0]
+        }));
         crate::project::write_json(&path, &manifest).unwrap();
 
         let issues = check(&a);
