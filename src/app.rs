@@ -1393,11 +1393,12 @@ impl AddonMakerApp {
                     }
                 });
                 ui.add_space(22.0);
+                let ctx = ui.ctx();
                 let tabs = [
-                    (Tab::Creator, Some(self.tex.pickaxe.id())),
-                    (Tab::Manage, Some(self.tex.chest.id())),
-                    (Tab::Addons, Some(self.tex.block.id())),
-                    (Tab::Showcase, Some(self.tex.showcase.id())),
+                    (Tab::Creator, crate::gameart::ui_icon(ctx, "diamond_pickaxe").or(Some(self.tex.pickaxe.id()))),
+                    (Tab::Manage, crate::gameart::ui_icon(ctx, "chest").or(Some(self.tex.chest.id()))),
+                    (Tab::Addons, crate::gameart::ui_icon(ctx, "bundle").or(Some(self.tex.block.id()))),
+                    (Tab::Showcase, crate::gameart::ui_icon(ctx, "book_writable").or(Some(self.tex.showcase.id()))),
                 ];
                 for (tab, tex) in tabs {
                     if nav_item(ui, tab, tex, self.tab == tab, wide) {
@@ -3147,9 +3148,8 @@ fn nav_item(ui: &mut Ui, tab: Tab, tex: Option<TextureId>, active: bool, wide: b
     }
     let icon_c = if wide { pos2(rect.left() + 28.0, rect.center().y) } else { rect.center() };
     match (tab, tex) {
-        (Tab::Addons, Some(t)) => paint_block(p, t, icon_c + vec2(0.0, 1.0), 22.0),
         (_, Some(t)) => {
-            let img = Rect::from_center_size(icon_c, vec2(24.0, 24.0 * if tab == Tab::Creator { 13.0 / 16.0 } else { 12.0 / 16.0 }));
+            let img = Rect::from_center_size(icon_c, vec2(24.0, 24.0));
             p.image(t, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if active { Color32::WHITE } else { Color32::from_gray(170) });
         }
         (_, None) => paint_icon(p, Icon::Settings, Rect::from_center_size(icon_c, vec2(20.0, 20.0)), if active { accent() } else { MUTED }),
