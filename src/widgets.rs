@@ -110,7 +110,32 @@ pub enum Icon {
     Sparkle,
 }
 
+fn minecraft_ui_texture(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Menu | Icon::Search | Icon::Open => "spyglass",
+        Icon::Export | Icon::Folder | Icon::FolderPlus => "bundle",
+        Icon::Filter | Icon::List => "hopper",
+        Icon::Grid | Icon::Plus | Icon::Check => "emerald",
+        Icon::Gear | Icon::Clock => "clock_item",
+        Icon::Settings => "compass_item",
+        Icon::FilePlus | Icon::Import | Icon::Save => "book_writable",
+        Icon::Trash | Icon::Eraser => "sponge",
+        Icon::Back | Icon::Up => "arrow",
+        Icon::Pencil | Icon::Dropper => "brush",
+        Icon::Bucket => "bucket_empty",
+        Icon::Undo | Icon::Redo | Icon::Mirror => "book_normal",
+        Icon::Download | Icon::Code => "paper",
+        Icon::Sparkle => "amethyst_shard",
+    })
+}
+
 pub fn paint_icon(p: &Painter, icon: Icon, r: Rect, color: Color32) {
+    if let Some(key) = minecraft_ui_texture(icon) {
+        if let Some(texture) = crate::gameart::ui_icon(p.ctx(), key) {
+            p.image(texture, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            return;
+        }
+    }
     let s = Stroke::new(1.8, color);
     let c = r.center();
     let w = r.width();

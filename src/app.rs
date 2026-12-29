@@ -50,6 +50,7 @@ enum View {
     Pack(PackEditor),
     Files(FilesView),
     Picker(PickerState),
+    Blockbench(Box<PartEditor>),
 }
 
 /// The Select item screen.
@@ -61,11 +62,28 @@ struct PickerState {
     cat: usize,
     /// Category to scroll to on the next frame.
     jump: Option<usize>,
+    /// User templates are loaded once when the picker opens, not on every frame.
+    extra_categories: Vec<crate::picker::Category>,
 }
 
 fn catalog() -> &'static [crate::picker::Category] {
     static CAT: std::sync::OnceLock<Vec<crate::picker::Category>> = std::sync::OnceLock::new();
     CAT.get_or_init(crate::picker::catalog)
+}
+
+fn user_template_categories(root: &Path) -> Vec<crate::picker::Category> {
+    let templates = crate::model_templates::list_user_templates(root);
+    if templates.is_empty() {
+        return Vec::new();
+    }
+    vec![crate::picker::Category {
+        name: "Your templates",
+        entries: templates.into_iter().map(|template| crate::picker::Entry {
+            name: Box::leak(template.name.into_boxed_str()),
+            about: "Your saved Blockbench model. Select it to copy it into this add-on.",
+            make: crate::picker::Make::UserModel(template.geometry_path),
+        }).collect(),
+    }]
 }
 
 /// App settings, kept outside the workspace so the workspace itself can move.
@@ -279,6 +297,8 @@ pub struct AddonMakerApp {
     config: Config,
     tab: Tab,
     view: View,
+    blockbench: Option<egui_webview::WebViewInstance>,
+    blockbench_error: Option<String>,
     /// None follows the window width.
     sidebar_wide: Option<bool>,
     template_tex: HashMap<String, TextureHandle>,
@@ -403,12 +423,26 @@ impl AddonMakerApp {
             st.library = root.join("library");
         }
         crate::gameart::start_search(config.game_art.clone());
+        let blockbench_source = egui_webview::WebViewSource::Html(
+            "<!doctype html><html><body style='margin:0;background:#171717;color:#ddd;font:16px sans-serif;display:grid;place-items:center;height:100vh'><div style='text-align:center'><h2>Blockbench workspace</h2><p>Choose Edit in Blockbench from a model's 3D Preview tab to open it here.</p></div></body></html>".to_string(),
+        );
+        let (blockbench, blockbench_error) = match egui_webview::WebViewInstance::new(
+            ctx,
+            egui::Id::new("fire-maker-blockbench"),
+            &blockbench_source,
+            cc.embedded_views(),
+        ) {
+            Ok(view) => (Some(view), None),
+            Err(error) => (None, Some(format!("Embedded Blockbench is unavailable in this build: {error}"))),
+        };
         Self {
             ws,
             ws_error,
             config,
             tab: Tab::Creator,
             view: View::Home,
+            blockbench,
+            blockbench_error,
             sidebar_wide: None,
             template_tex: HashMap::new(),
             show_details: false,
@@ -855,7 +889,7 @@ impl AddonMakerApp {
 
     fn unsaved(&self) -> bool {
         match &self.view {
-            View::Part(e) => e.dirty(),
+            View::Part(e) | View::Blockbench(e) => e.dirty(),
             View::Pack(p) => p.draft != p.saved,
             View::Files(f) => f.dirty(),
             View::Picker(_) | View::Home => false,
@@ -867,6 +901,35 @@ impl AddonMakerApp {
             self.view = View::Part(Box::new(PartEditor::new(a, def, is_new)));
             self.tab = Tab::Creator;
             self.selected = Some(slug.to_string());
+        }
+    }
+
+    fn load_blockbench_model(&mut self, path: &Path, ctx: &egui::Context) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.toast(ctx, format!("Could not read model for Blockbench: {error}"), true);
+                return;
+            }
+        };
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("model.geo.json");
+        let mut url = match egui_webview::Url::parse("https://web.blockbench.net/") {
+            Ok(url) => url,
+            Err(error) => {
+                self.toast(ctx, format!("Could not prepare Blockbench: {error}"), true);
+                return;
+            }
+        };
+        url.query_pairs_mut()
+            .append_pair("loadtype", "json")
+            .append_pair("loadname", name)
+            .append_pair("loaddata", &text);
+        match self.blockbench.as_mut() {
+            Some(webview) => webview.load_url(url),
+            None => {
+                let reason = self.blockbench_error.clone().unwrap_or_else(|| "No embedded webview is available in this build.".into());
+                self.toast(ctx, reason, true);
+            }
         }
     }
 
@@ -1021,6 +1084,35 @@ impl AddonMakerApp {
                             }
                             self.open_editor(&slug, PartDef::Entity(x), true);
                         }
+                        Make::Model(key) => {
+                            let Some(addon) = ws.get(&slug).cloned() else { continue };
+                            let Some(template) = crate::model_templates::preset(key) else {
+                                self.toast(ctx, "That model template is not available.", true);
+                                continue;
+                            };
+                            let mut entity = crate::picker::entity("animal");
+                            entity.display_name = template.name.to_string();
+                            entity.id = free_id(&addon, Part::Entity, &entity.display_name);
+                            match crate::model_templates::install_preset(&addon, &mut entity, key) {
+                                Ok(()) => self.open_editor(&slug, PartDef::Entity(entity), true),
+                                Err(e) => self.toast(ctx, e, true),
+                            }
+                        }
+                        Make::UserModel(path) => {
+                            let Some(addon) = ws.get(&slug).cloned() else { continue };
+                            let mut entity = crate::picker::entity("animal");
+                            entity.display_name = path.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("Custom model")
+                                .trim_end_matches(".geo.json")
+                                .trim_end_matches(".json")
+                                .replace('_', " ");
+                            entity.id = free_id(&addon, Part::Entity, &entity.display_name);
+                            match crate::model_templates::install_user_template(&addon, &mut entity, &path) {
+                                Ok(()) => self.open_editor(&slug, PartDef::Entity(entity), true),
+                                Err(e) => self.toast(ctx, e, true),
+                            }
+                        }
                         Make::Recipe(kind) => self.open_editor(&slug, PartDef::Recipe(crate::picker::recipe(*kind)), true),
                         Make::Tick => {
                             self.view = View::Home;
@@ -1128,9 +1220,10 @@ impl AddonMakerApp {
             Part::Recipe => "Recipe",
         };
         let cat = catalog().iter().position(|c| c.name == cat_name).unwrap_or(0);
+        let extra_categories = self.ws.as_ref().map(|ws| user_template_categories(&ws.root)).unwrap_or_default();
         self.selected = Some(slug.clone());
         self.tab = Tab::Creator;
-        self.view = View::Picker(PickerState { slug, search: String::new(), tier: "iron".into(), cat, jump: Some(cat) });
+        self.view = View::Picker(PickerState { slug, search: String::new(), tier: "iron".into(), cat, jump: Some(cat), extra_categories });
     }
 
     /// The picture of a Select item tile, made once and kept. The bool says it's a block (drawn in 3D).
@@ -1151,7 +1244,9 @@ impl AddonMakerApp {
     }
 
     fn picker(&mut self, ui: &mut Ui, ctx: &egui::Context, st: &mut PickerState, actions: &mut Vec<Action>) {
-        let cats = catalog();
+        let mut cats = catalog().to_vec();
+        cats.extend(st.extra_categories.iter().cloned());
+        let template_root = self.ws.as_ref().map(|ws| ws.root.clone());
         let q = st.search.trim().to_lowercase();
         let matches = |e: &crate::picker::Entry| q.is_empty() || e.name.to_lowercase().contains(&q) || e.about.to_lowercase().contains(&q);
         let tex: Vec<Vec<(TextureId, bool)>> =
@@ -1170,6 +1265,28 @@ impl AddonMakerApp {
             r.request_focus();
         }
         ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, Look::Outline, Some(Icon::Import), "Add my model template", 0.0, 34.0)
+                .on_hover_text("Import a Bedrock .geo.json model and optionally its PNG texture. It will be saved for reuse.")
+                .clicked()
+            {
+                if let Some(root) = &template_root {
+                    if let Some(geometry) = rfd::FileDialog::new().add_filter("Blockbench Bedrock geometry", &["json"]).pick_file() {
+                        let texture = rfd::FileDialog::new().add_filter("PNG texture (optional)", &["png"]).pick_file();
+                        match crate::model_templates::save_user_template(root, &geometry, texture.as_deref()) {
+                            Ok(path) => {
+                                st.extra_categories = template_root.as_deref().map(user_template_categories).unwrap_or_default();
+                                self.toast(ctx, format!("Saved model template: {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
+                                ctx.request_repaint();
+                            }
+                            Err(e) => self.toast(ctx, e, true),
+                        }
+                    }
+                }
+            }
+            ui.label(RichText::new("Keep your favourite models here and reuse them in any add-on.").size(12.5).color(MUTED));
+        });
+        ui.add_space(6.0);
         // Ayub asked for no material choice here: tools, weapons and armor start as iron, and the
         // editor changes their stats and texture.
         ui.add_space(4.0);
@@ -1284,11 +1401,12 @@ impl AddonMakerApp {
                     }
                 });
                 ui.add_space(22.0);
+                let ctx = ui.ctx();
                 let tabs = [
-                    (Tab::Creator, Some(self.tex.pickaxe.id())),
-                    (Tab::Manage, Some(self.tex.chest.id())),
-                    (Tab::Addons, Some(self.tex.block.id())),
-                    (Tab::Showcase, Some(self.tex.showcase.id())),
+                    (Tab::Creator, crate::gameart::ui_icon(ctx, "diamond_pickaxe").or(Some(self.tex.pickaxe.id()))),
+                    (Tab::Manage, crate::gameart::ui_icon(ctx, "chest").or(Some(self.tex.chest.id()))),
+                    (Tab::Addons, crate::gameart::ui_icon(ctx, "bundle").or(Some(self.tex.block.id()))),
+                    (Tab::Showcase, crate::gameart::ui_icon(ctx, "book_writable").or(Some(self.tex.showcase.id()))),
                 ];
                 for (tab, tex) in tabs {
                     if nav_item(ui, tab, tex, self.tab == tab, wide) {
@@ -1477,6 +1595,7 @@ impl AddonMakerApp {
             View::Pack(p) => Some((p.saved.name.clone(), "Pack settings".into())),
             View::Files(f) => Some((self.ws.as_ref().and_then(|w| w.get(&f.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Files".into())),
             View::Picker(p) => Some((self.ws.as_ref().and_then(|w| w.get(&p.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Select item".into())),
+            View::Blockbench(e) => Some((self.ws.as_ref().and_then(|w| w.get(&e.slug)).map(|a| a.meta.name.clone()).unwrap_or_default(), "Blockbench".into())),
         };
         ui.horizontal(|ui| {
             ui.set_height(46.0);
@@ -2063,6 +2182,7 @@ impl AddonMakerApp {
                 }
             });
             section(ui, "Minecraft pictures");
+            ui.label(RichText::new("These same Minecraft item textures are used for the icons inside Fire Maker. The Fire Maker application icon is unchanged.").size(12.5).color(MUTED));
             let (found, count, searching, report) = {
                 let st = crate::gameart::store();
                 (st.game.as_ref().map(|g| g.root.clone()), st.game.as_ref().map(|g| g.item_count()).unwrap_or(0), st.searching, st.report.clone())
@@ -2098,7 +2218,10 @@ impl AddonMakerApp {
                 });
             }
             ui.horizontal(|ui| {
-                if button(ui, Look::Outline, Some(Icon::Folder), "Pick a folder", 0.0, 34.0).on_hover_text("Minecraft's install folder, or an unzipped resource pack").clicked() {
+                if button(ui, Look::Outline, Some(Icon::Folder), "Pick a folder", 0.0, 34.0)
+                    .on_hover_text("Minecraft's install folder, or the resource_pack folder inside an extracted Mojang bedrock-samples checkout.")
+                    .clicked()
+                {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         match crate::gameart::GameArt::open(&dir) {
                             Some(g) => {
@@ -2220,11 +2343,97 @@ impl AddonMakerApp {
 
     fn editor_view(&mut self, ui: &mut Ui, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let view = std::mem::replace(&mut self.view, View::Home);
+        let view = match view {
+            View::Blockbench(mut editor) => {
+                ui.add_space(8.0);
+                let mut back_to_editor = false;
+                let mut import_updated = false;
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui, Look::Outline, Some(Icon::Back), "Back to model editor", 0.0, 36.0).clicked() {
+                        back_to_editor = true;
+                    }
+                    if button(ui, Look::Ghost, Some(Icon::Up), "Reload Blockbench", 0.0, 36.0).clicked() {
+                        if let Some(webview) = self.blockbench.as_mut() {
+                            webview.reload();
+                        }
+                    }
+                    if button(ui, Look::Outline, Some(Icon::Import), "Import updated model", 0.0, 36.0)
+                        .on_hover_text("After exporting a Bedrock .geo.json file from Blockbench, import it here to update this entity.")
+                        .clicked()
+                    {
+                        import_updated = true;
+                    }
+                    ui.label(RichText::new("Blockbench is running inside Fire Maker.").size(12.5).color(MUTED));
+                });
+                if back_to_editor {
+                    self.view = View::Part(editor);
+                    return;
+                }
+                if import_updated {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Blockbench Bedrock model", &["json"]).pick_file() {
+                        let texture_path = rfd::FileDialog::new().add_filter("Model texture (optional)", &["png"]).pick_file();
+                        if let (Some(addon), PartDef::Entity(entity)) = (
+                            self.ws.as_ref().and_then(|ws| ws.get(&editor.slug)).cloned(),
+                            &mut editor.draft,
+                        ) {
+                            match crate::editor::replace_model_from_file(&addon, entity, &path, texture_path.as_deref()) {
+                                Ok((bones, size)) => {
+                                    editor.geo_bones = bones;
+                                    editor.geo_size = size;
+                                    if let Some((_, painter)) = editor.painters.first_mut() {
+                                        if let Some(texture) = texture_path.as_ref() {
+                                            if let Ok(bytes) = std::fs::read(texture) {
+                                                if let Some(px) = art::Pixels::from_png(&bytes) {
+                                                    painter.replace_with(px);
+                                                }
+                                            }
+                                        } else {
+                                            painter.resize(size[0] as usize, size[1] as usize);
+                                        }
+                                    }
+                                    editor.error = None;
+                                    self.toast(ctx, "Updated the model in this add-on.", false);
+                                }
+                                Err(error) => {
+                                    editor.error = Some(error.clone());
+                                    self.toast(ctx, error, true);
+                                }
+                            }
+                        } else {
+                            self.toast(ctx, "The active editor is not an entity model.", true);
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                if let Some(webview) = self.blockbench.as_mut() {
+                    let size = ui.available_size();
+                    let _response = webview.ui(ui, size);
+                } else {
+                    Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(18)).show(ui, |ui| {
+                        ui.label(RichText::new("Embedded Blockbench is unavailable in this build.").strong().color(TEXT));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(self.blockbench_error.as_deref().unwrap_or("The browser engine could not be started.")).color(MUTED));
+                        ui.add_space(10.0);
+                        if button(ui, Look::Outline, Some(Icon::Back), "Return to model editor", 0.0, 34.0).clicked() {
+                            back_to_editor = true;
+                        }
+                    });
+                    if back_to_editor {
+                        self.view = View::Part(editor);
+                        return;
+                    }
+                }
+                self.view = View::Blockbench(editor);
+                return;
+            }
+            other => other,
+        };
         let slug = match &view {
             View::Part(e) => e.slug.clone(),
             View::Pack(p) => p.slug.clone(),
             View::Files(f) => f.slug.clone(),
             View::Picker(p) => p.slug.clone(),
+            View::Blockbench(e) => e.slug.clone(),
             View::Home => return,
         };
         let Some(addon) = self.ws.as_ref().and_then(|w| w.get(&slug)).cloned() else { return };
@@ -2244,6 +2453,7 @@ impl AddonMakerApp {
         }
         ui.add_space(10.0);
         let mut view = view;
+        let mut open_blockbench: Option<PathBuf> = None;
         match &mut view {
             View::Part(ed) => match ed.ui(ui, &addon) {
                 EditorAction::None => {}
@@ -2257,6 +2467,9 @@ impl AddonMakerApp {
                     if let Some(id) = ed.old_id.clone() {
                         actions.push(Action::Dialog(Dialog::ConfirmDetach(slug.clone(), ed.draft.part(), id)));
                     }
+                }
+                EditorAction::OpenBlockbench(path) => {
+                    open_blockbench = Some(path);
                 }
                 EditorAction::Save => {
                     let Some(ws) = self.ws.as_mut() else { return };
@@ -2342,11 +2555,19 @@ impl AddonMakerApp {
                 FilesAction::Error(e) => self.toast(ctx, e, true),
             },
             View::Picker(st) => self.picker(ui, ctx, st, actions),
-            View::Home => {}
+            View::Blockbench(_) | View::Home => {}
         }
-        // Only put the view back if nothing replaced it meanwhile.
-        if matches!(self.view, View::Home) {
-            self.view = view;
+        // Move the current entity editor into the Blockbench workspace without losing its state.
+        match (open_blockbench, view) {
+            (Some(path), View::Part(editor)) => {
+                self.load_blockbench_model(&path, ctx);
+                self.view = View::Blockbench(editor);
+            }
+            (_, other) => {
+                if matches!(self.view, View::Home) {
+                    self.view = other;
+                }
+            }
         }
     }
 
@@ -2981,9 +3202,8 @@ fn nav_item(ui: &mut Ui, tab: Tab, tex: Option<TextureId>, active: bool, wide: b
     }
     let icon_c = if wide { pos2(rect.left() + 28.0, rect.center().y) } else { rect.center() };
     match (tab, tex) {
-        (Tab::Addons, Some(t)) => paint_block(p, t, icon_c + vec2(0.0, 1.0), 22.0),
         (_, Some(t)) => {
-            let img = Rect::from_center_size(icon_c, vec2(24.0, 24.0 * if tab == Tab::Creator { 13.0 / 16.0 } else { 12.0 / 16.0 }));
+            let img = Rect::from_center_size(icon_c, vec2(24.0, 24.0));
             p.image(t, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if active { Color32::WHITE } else { Color32::from_gray(170) });
         }
         (_, None) => paint_icon(p, Icon::Settings, Rect::from_center_size(icon_c, vec2(20.0, 20.0)), if active { accent() } else { MUTED }),
@@ -3454,6 +3674,12 @@ impl eframe::App for AddonMakerApp {
                     }
                 });
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if let Some(webview) = self.blockbench.as_mut() {
+            webview.place(ctx, &output.platform_output.embedded_views);
         }
     }
 }

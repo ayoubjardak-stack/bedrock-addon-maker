@@ -5,6 +5,7 @@
 use crate::art::{self, Pixels, Rgba};
 use crate::content::{BlockDef, EntityDef, ItemDef, RecipeDef, RecipeKind};
 use crate::templates;
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Make {
@@ -25,14 +26,20 @@ pub enum Make {
     Recipe(RecipeKind),
     Tick,
     Scripts,
+    /// A built-in Bedrock geometry starter.
+    Model(&'static str),
+    /// A model imported into the user's own template library.
+    UserModel(PathBuf),
 }
 
+#[derive(Clone)]
 pub struct Entry {
     pub name: &'static str,
     pub about: &'static str,
     pub make: Make,
 }
 
+#[derive(Clone)]
 pub struct Category {
     pub name: &'static str,
     pub entries: Vec<Entry>,
@@ -145,6 +152,13 @@ pub fn catalog() -> Vec<Category> {
         },
         Category { name: "Function", entries: vec![e("Tick function", "Commands that run every game tick.", Tick)] },
         Category { name: "Scripts", entries: vec![e("Scripts", "Turn on the Script API and write JavaScript.", Scripts)] },
+        Category {
+            name: "3D Models",
+            entries: crate::model_templates::PRESETS
+                .iter()
+                .map(|p| e(p.name, p.about, Model(p.key)))
+                .collect(),
+        },
     ]
 }
 
@@ -589,6 +603,13 @@ pub fn picture(make: &Make, tier: &str) -> Pic {
         Make::Recipe(RecipeKind::Furnace) => Pic::Flat(map_pic("furnace").unwrap()),
         Make::Tick => Pic::Flat(map_pic("function").unwrap()),
         Make::Scripts => Pic::Flat(map_pic("scripts").unwrap()),
+        Make::Model(key) => Pic::Flat(crate::model_templates::preview_icon(key)),
+        Make::UserModel(path) => {
+            let texture = path.with_extension("png");
+            let pic = std::fs::read(texture).ok().and_then(|b| Pixels::from_png(&b))
+                .unwrap_or_else(|| crate::model_templates::preview_icon("robot"));
+            Pic::Flat(pic)
+        }
     }
 }
 

@@ -305,6 +305,24 @@ pub fn icon(ctx: &egui::Context, id: &str) -> egui::TextureId {
     tid
 }
 
+/// Loads an interior UI glyph from the selected Minecraft resource pack.
+/// Nothing is copied into the app; if the texture is unavailable, callers can draw a fallback.
+pub fn ui_icon(ctx: &egui::Context, id: &str) -> Option<egui::TextureId> {
+    let mut s = store();
+    let root = s.game.as_ref()?.root.display().to_string();
+    let key = format!("ui:{id}|{root}");
+    if let Some(t) = s.cache.get(&key) {
+        return Some(t.id());
+    }
+    let path = s.game.as_ref()?.path_for(id)?;
+    let bytes = std::fs::read(path).ok()?;
+    let px = Pixels::from_png(&bytes)?;
+    let texture = texture(ctx, &key, &px);
+    let id = texture.id();
+    s.cache.insert(key, texture);
+    Some(id)
+}
+
 /// Looks for the game on its own thread, so the app opens at once.
 pub fn start_search(picked: Option<PathBuf>) {
     store().searching = true;
