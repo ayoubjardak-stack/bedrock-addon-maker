@@ -1076,6 +1076,47 @@ fn find_geometry(addon: &Addon, id: &str) -> Option<(Vec<String>, [u32; 2])> {
     Some((bones, size))
 }
 
+/// Replace the current Bedrock geometry with an updated file exported from Blockbench.
+/// The existing geometry identifier is retained so the entity's client JSON keeps working.
+pub fn replace_model_from_file(
+    addon: &Addon,
+    entity: &mut crate::content::EntityDef,
+    source: &std::path::Path,
+    texture_source: Option<&std::path::Path>,
+) -> Result<(Vec<String>, [u32; 2]), String> {
+    let source_text = std::fs::read_to_string(source).map_err(|e| format!("Could not read model JSON: {e}"))?;
+    let (_, bones, size) = content::read_geometry(&crate::project::strip_comments(&source_text))?;
+    let target = find_geometry_path(addon, &entity.geometry)
+        .ok_or("Could not find the model file currently used by this entity.")?;
+    let mut model = crate::project::parse_json_lenient(&source_text)
+        .map_err(|e| format!("The updated model JSON is invalid: {e}"))?;
+    let geometry = model["minecraft:geometry"]
+        .as_array_mut()
+        .and_then(|items| items.first_mut())
+        .ok_or("The updated file has no Bedrock geometry.")?;
+    geometry["description"]["identifier"] = serde_json::json!(entity.geometry);
+    std::fs::write(
+        &target,
+        serde_json::to_vec_pretty(&model).map_err(|e| format!("Could not encode model JSON: {e}"))?,
+    )
+    .map_err(|e| format!("Could not replace the model file: {e}"))?;
+
+    if let Some(texture) = texture_source {
+        let bytes = std::fs::read(texture).map_err(|e| format!("Could not read model texture: {e}"))?;
+        if art::Pixels::from_png(&bytes).is_none() {
+            return Err("The model texture must be a PNG image.".into());
+        }
+        let dest = addon.rp_dir().join("textures/entity").join(format!("{}_{}.png", addon.meta.namespace, entity.id));
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Could not create entity texture folder: {e}"))?;
+        }
+        std::fs::write(&dest, bytes).map_err(|e| format!("Could not update model texture: {e}"))?;
+    }
+    entity.model = "custom".into();
+    entity.animate = false;
+    Ok((bones, size))
+}
+
 fn json_vec3(v: &Value) -> Option<[f32; 3]> {
     let a = v.as_array()?;
     if a.len() < 3 {
