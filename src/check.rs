@@ -36,6 +36,52 @@ fn known_ids(a: &Addon) -> Vec<String> {
     ids
 }
 
+/// Check the manifest's identity fields against the IDs stored in addon.json.
+/// This catches hand-edited manifests that are valid JSON but no longer describe
+/// the pack that Fire Maker thinks it is building.
+fn check_manifest(out: &mut Vec<Issue>, label: &str, path: &std::path::Path, header_uuid: &str, module_uuids: &[&str]) {
+    if !path.exists() {
+        out.push(err(format!("{label}/manifest.json is missing. Restore it from Pack settings or recreate the pack manifest.")));
+        return;
+    }
+    let Some(manifest) = read_json(path) else {
+        // The JSON syntax pass above already reports the parse error.
+        return;
+    };
+
+    let actual_header = manifest["header"]["uuid"].as_str().unwrap_or("");
+    if actual_header.is_empty() {
+        out.push(err(format!("{label}/manifest.json has no header UUID. Add a valid UUID to header.uuid.")));
+    } else if uuid::Uuid::parse_str(actual_header).is_err() {
+        out.push(err(format!("{label}/manifest.json has an invalid header UUID: {actual_header}. Generate a new UUID in Pack settings.")));
+    } else if actual_header != header_uuid {
+        out.push(err(format!("{label}/manifest.json header UUID does not match this project's saved pack ID. Restore the saved UUID ({header_uuid}) in header.uuid.")));
+    }
+
+    let Some(modules) = manifest["modules"].as_array() else {
+        out.push(err(format!("{label}/manifest.json has no modules array. Add the required data/resource module in Pack settings.")));
+        return;
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    for (index, module) in modules.iter().enumerate() {
+        let id = module["uuid"].as_str().unwrap_or("");
+        if id.is_empty() {
+            out.push(err(format!("{label}/manifest.json module {} has no UUID. Give each module a unique UUID.", index + 1)));
+        } else if uuid::Uuid::parse_str(id).is_err() {
+            out.push(err(format!("{label}/manifest.json module {} has an invalid UUID ({id}). Generate a valid UUID.", index + 1)));
+        } else if !seen.insert(id.to_ascii_lowercase()) {
+            out.push(err(format!("{label}/manifest.json repeats module UUID {id}. Every module must have a different UUID.")));
+        }
+    }
+
+    for expected in module_uuids {
+        if !modules.iter().any(|module| module["uuid"].as_str() == Some(expected)) {
+            out.push(err(format!("{label}/manifest.json is missing the module UUID saved by this project ({expected}). Restore it or regenerate the manifest from Pack settings.")));
+        }
+    }
+}
+
 pub fn check(a: &Addon) -> Vec<Issue> {
     let mut out = vec![];
     let ns = &a.meta.namespace;
@@ -54,14 +100,27 @@ pub fn check(a: &Addon) -> Vec<Issue> {
             }
         }
     }
-    // Manifests.
-    let ids = [&a.meta.bp_uuid, &a.meta.bp_module_uuid, &a.meta.rp_uuid, &a.meta.rp_module_uuid];
+
+    // A manifest can be syntactically valid JSON and still have broken pack IDs.
+    let bp_modules: Vec<&str> = if a.meta.scripts {
+        vec![&a.meta.bp_module_uuid, &a.meta.script_module_uuid]
+    } else {
+        vec![&a.meta.bp_module_uuid]
+    };
+    check_manifest(&mut out, "BP", &a.bp_dir().join("manifest.json"), &a.meta.bp_uuid, &bp_modules);
+    check_manifest(&mut out, "RP", &a.rp_dir().join("manifest.json"), &a.meta.rp_uuid, &[&a.meta.rp_module_uuid]);
+
+    // Saved UUIDs must be valid and distinct, including the optional script module UUID.
+    let mut ids = vec![&a.meta.bp_uuid, &a.meta.bp_module_uuid, &a.meta.rp_uuid, &a.meta.rp_module_uuid];
+    if a.meta.scripts {
+        ids.push(&a.meta.script_module_uuid);
+    }
     for (i, x) in ids.iter().enumerate() {
         if uuid::Uuid::parse_str(x).is_err() {
-            out.push(err(format!("The pack id {x} isn't a valid UUID.")));
+            out.push(err(format!("The pack or module id {x} isn't a valid UUID.")));
         }
         if ids[i + 1..].contains(x) {
-            out.push(err("Two pack ids are the same. Every UUID in the manifests must be different."));
+            out.push(err("Two pack or module IDs are the same. Every UUID in the manifests must be different."));
         }
     }
     if !a.pack_icon().exists() {
@@ -154,5 +213,35 @@ mod tests {
         assert!(text.iter().any(|t| t.contains("ayub:sapphire")), "{text:?}");
         assert!(text.iter().any(|t| t.contains("texture")), "{text:?}");
         assert!(!text.iter().any(|t| t.contains("uses ayub:ruby")), "known ids are fine");
+    }
+
+    #[test]
+    fn detects_manifest_ids_that_no_longer_match_project_settings() {
+        let (_t, mut w) = ws();
+        let slug = w.create_addon(&new("Manifest check")).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        let path = a.bp_dir().join("manifest.json");
+        let mut manifest = read_json(&path).unwrap();
+        manifest["header"]["uuid"] = serde_json::Value::String(uuid::Uuid::new_v4().to_string());
+        crate::project::write_json(&path, &manifest).unwrap();
+
+        let issues = check(&a);
+        assert!(issues.iter().any(|issue| issue.text.contains("header UUID does not match")), "{issues:?}");
+    }
+
+    #[test]
+    fn detects_duplicate_module_uuids_in_manifest() {
+        let (_t, mut w) = ws();
+        let slug = w.create_addon(&new("Duplicate module check")).unwrap();
+        let a = w.get(&slug).unwrap().clone();
+        let path = a.bp_dir().join("manifest.json");
+        let mut manifest = read_json(&path).unwrap();
+        let module_uuid = manifest["modules"][0]["uuid"].clone();
+        manifest["modules"][0]["uuid"] = serde_json::Value::String(uuid::Uuid::new_v4().to_string());
+        manifest["modules"][1]["uuid"] = module_uuid;
+        crate::project::write_json(&path, &manifest).unwrap();
+
+        let issues = check(&a);
+        assert!(issues.iter().any(|issue| issue.text.contains("repeats module UUID")), "{issues:?}");
     }
 }
