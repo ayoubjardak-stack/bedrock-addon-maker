@@ -374,4 +374,21 @@ mod tests {
             assert_eq!((preview_icon(p.key).w, preview_icon(p.key).h), (32, 32));
         }
     }
+
+    #[test]
+    fn imported_templates_are_saved_and_listed_for_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = source_dir.path().join("my_car.geo.json");
+        let texture = source_dir.path().join("my_car.png");
+        let geometry = geometry_json("sample", "car", "car").unwrap();
+        std::fs::write(&source, serde_json::to_vec_pretty(&geometry).unwrap()).unwrap();
+        std::fs::write(&texture, texture_for("car").png()).unwrap();
+
+        let saved = save_user_template(root.path(), &source, Some(&texture)).unwrap();
+        let templates = list_user_templates(root.path());
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].geometry_path, saved);
+        assert!(templates[0].texture_path.as_ref().is_some_and(|p| p.is_file()));
+    }
 }
