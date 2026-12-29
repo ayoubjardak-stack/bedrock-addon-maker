@@ -1,266 +1,342 @@
 //! Built-in Minecraft-style Bedrock geometry starters and the user's own model library.
+//! The starters are designed in `model_designs.rs`; here they become a `.geo.json` with
+//! box texture coordinates, a painted texture to match, and a picture of the model.
 
 use crate::art::{Pixels, Rgba};
 use crate::content::{self, EntityDef};
+use crate::model_designs::{self, Build, Mat, Style};
 use crate::project::{self, Addon};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy)]
-struct Cube {
-    origin: [f32; 3],
-    size: [f32; 3],
-}
 
 #[derive(Clone, Copy)]
 pub struct Preset {
     pub key: &'static str,
     pub name: &'static str,
     pub about: &'static str,
-    color: Rgba,
-    accent: Rgba,
-    cubes: &'static [Cube],
 }
-
-const fn cube(origin: [f32; 3], size: [f32; 3]) -> Cube {
-    Cube { origin, size }
-}
-
-const CAR: &[Cube] = &[
-    cube([-10.0, 4.0, -14.0], [20.0, 5.0, 28.0]),
-    cube([-7.0, 9.0, -7.0], [14.0, 6.0, 13.0]),
-    cube([-8.0, 1.0, -9.0], [5.0, 4.0, 4.0]),
-    cube([3.0, 1.0, -9.0], [5.0, 4.0, 4.0]),
-    cube([-8.0, 1.0, 5.0], [5.0, 4.0, 4.0]),
-    cube([3.0, 1.0, 5.0], [5.0, 4.0, 4.0]),
-    cube([-6.0, 6.0, -14.5], [4.0, 2.0, 1.0]),
-    cube([2.0, 6.0, -14.5], [4.0, 2.0, 1.0]),
-];
-const PLANE: &[Cube] = &[
-    cube([-3.0, 0.0, -18.0], [6.0, 8.0, 36.0]),
-    cube([-18.0, 1.0, -5.0], [36.0, 2.0, 9.0]),
-    cube([-10.0, 1.0, 12.0], [20.0, 2.0, 6.0]),
-    cube([-1.0, 8.0, 9.0], [2.0, 8.0, 6.0]),
-    cube([-2.0, 3.0, -12.0], [4.0, 4.0, 7.0]),
-];
-const HELICOPTER: &[Cube] = &[
-    cube([-6.0, 2.0, -10.0], [12.0, 9.0, 18.0]),
-    cube([-4.0, 5.0, -14.0], [8.0, 5.0, 6.0]),
-    cube([-1.0, -4.0, 0.0], [2.0, 6.0, 2.0]),
-    cube([-1.0, 11.0, -1.0], [2.0, 2.0, 2.0]),
-    cube([-20.0, 12.0, -1.0], [40.0, 1.0, 2.0]),
-    cube([-1.0, 12.0, -20.0], [2.0, 1.0, 40.0]),
-    cube([-9.0, 1.0, -3.0], [18.0, 2.0, 2.0]),
-    cube([-9.0, 1.0, 5.0], [18.0, 2.0, 2.0]),
-];
-const BOAT: &[Cube] = &[
-    cube([-12.0, 0.0, -14.0], [24.0, 4.0, 28.0]),
-    cube([-9.0, 4.0, -10.0], [18.0, 5.0, 20.0]),
-    cube([-7.0, 9.0, -5.0], [14.0, 2.0, 10.0]),
-    cube([-1.0, 11.0, -1.0], [2.0, 15.0, 2.0]),
-    cube([-1.0, 18.0, 0.0], [2.0, 2.0, 12.0]),
-];
-const TRAIN: &[Cube] = &[
-    cube([-10.0, 0.0, -16.0], [20.0, 15.0, 32.0]),
-    cube([-8.0, 15.0, -9.0], [16.0, 6.0, 14.0]),
-    cube([-5.0, 21.0, -7.0], [10.0, 3.0, 6.0]),
-    cube([-8.0, -4.0, -10.0], [5.0, 4.0, 5.0]),
-    cube([3.0, -4.0, -10.0], [5.0, 4.0, 5.0]),
-    cube([-8.0, -4.0, 6.0], [5.0, 4.0, 5.0]),
-    cube([3.0, -4.0, 6.0], [5.0, 4.0, 5.0]),
-];
-const ROCKET: &[Cube] = &[
-    cube([-5.0, 0.0, -6.0], [10.0, 10.0, 28.0]),
-    cube([-4.0, 10.0, 0.0], [8.0, 8.0, 14.0]),
-    cube([-3.0, 18.0, 3.0], [6.0, 5.0, 8.0]),
-    cube([-10.0, 1.0, 10.0], [5.0, 8.0, 7.0]),
-    cube([5.0, 1.0, 10.0], [5.0, 8.0, 7.0]),
-    cube([-3.0, -6.0, 13.0], [6.0, 6.0, 6.0]),
-];
-const ROBOT: &[Cube] = &[
-    cube([-7.0, 10.0, -4.0], [14.0, 15.0, 8.0]),
-    cube([-6.0, 25.0, -5.0], [12.0, 11.0, 10.0]),
-    cube([-3.0, 36.0, -2.0], [2.0, 4.0, 2.0]),
-    cube([1.0, 36.0, -2.0], [2.0, 4.0, 2.0]),
-    cube([-10.0, 13.0, -3.0], [3.0, 15.0, 6.0]),
-    cube([7.0, 13.0, -3.0], [3.0, 15.0, 6.0]),
-    cube([-6.0, 0.0, -3.0], [5.0, 10.0, 6.0]),
-    cube([1.0, 0.0, -3.0], [5.0, 10.0, 6.0]),
-];
-const DRAGON: &[Cube] = &[
-    cube([-5.0, 6.0, -12.0], [10.0, 9.0, 23.0]),
-    cube([-4.0, 11.0, -19.0], [8.0, 7.0, 8.0]),
-    cube([-2.0, 13.0, -22.0], [4.0, 3.0, 4.0]),
-    cube([-17.0, 10.0, -6.0], [12.0, 2.0, 12.0]),
-    cube([5.0, 10.0, -6.0], [12.0, 2.0, 12.0]),
-    cube([-4.0, 8.0, 11.0], [8.0, 4.0, 12.0]),
-    cube([-7.0, 0.0, -8.0], [4.0, 7.0, 4.0]),
-    cube([3.0, 0.0, -8.0], [4.0, 7.0, 4.0]),
-    cube([-7.0, 0.0, 5.0], [4.0, 7.0, 4.0]),
-    cube([3.0, 0.0, 5.0], [4.0, 7.0, 4.0]),
-];
-const DINOSAUR: &[Cube] = &[
-    cube([-7.0, 8.0, -10.0], [14.0, 12.0, 22.0]),
-    cube([-5.0, 17.0, -20.0], [10.0, 7.0, 11.0]),
-    cube([-3.0, 19.0, -25.0], [6.0, 3.0, 6.0]),
-    cube([-3.0, 0.0, 4.0], [6.0, 8.0, 5.0]),
-    cube([-8.0, 0.0, -5.0], [5.0, 8.0, 5.0]),
-    cube([3.0, 0.0, -5.0], [5.0, 8.0, 5.0]),
-    cube([-4.0, 12.0, 11.0], [8.0, 5.0, 13.0]),
-];
-const HOUSE: &[Cube] = &[
-    cube([-12.0, 0.0, -12.0], [24.0, 16.0, 24.0]),
-    cube([-14.0, 16.0, -14.0], [28.0, 3.0, 28.0]),
-    cube([-11.0, 19.0, -11.0], [22.0, 6.0, 22.0]),
-    cube([-3.0, 0.0, -13.0], [6.0, 10.0, 2.0]),
-    cube([-10.0, 6.0, -13.0], [4.0, 5.0, 2.0]),
-    cube([6.0, 6.0, -13.0], [4.0, 5.0, 2.0]),
-];
 
 pub const PRESETS: [Preset; 10] = [
-    Preset { key: "car", name: "Car", about: "A compact block-style car body with wheels and windows. Behaviour is configured separately.", color: [55, 135, 220, 255], accent: [220, 235, 245, 255], cubes: CAR },
-    Preset { key: "plane", name: "Plane", about: "A simple airplane starter with fuselage, wings, tail and cockpit.", color: [205, 210, 220, 255], accent: [70, 155, 220, 255], cubes: PLANE },
-    Preset { key: "helicopter", name: "Helicopter", about: "A helicopter body, rotor mast, blades and landing skids.", color: [70, 160, 100, 255], accent: [225, 235, 230, 255], cubes: HELICOPTER },
-    Preset { key: "boat", name: "Boat", about: "A small boat hull with a deck and mast.", color: [150, 100, 55, 255], accent: [235, 210, 145, 255], cubes: BOAT },
-    Preset { key: "train", name: "Train", about: "A chunky locomotive body with cabin and wheel blocks.", color: [190, 65, 55, 255], accent: [230, 210, 160, 255], cubes: TRAIN },
-    Preset { key: "rocket", name: "Rocket", about: "A compact space rocket with fins and a nose section.", color: [200, 205, 215, 255], accent: [230, 95, 65, 255], cubes: ROCKET },
-    Preset { key: "robot", name: "Robot", about: "A friendly block robot with head, body, arms and legs.", color: [125, 145, 165, 255], accent: [80, 205, 190, 255], cubes: ROBOT },
-    Preset { key: "dragon", name: "Dragon", about: "A fantasy creature starter with wings, tail, head and legs.", color: [75, 155, 95, 255], accent: [210, 180, 95, 255], cubes: DRAGON },
-    Preset { key: "dinosaur", name: "Dinosaur", about: "A friendly dinosaur starter with head, body, tail and legs.", color: [110, 170, 90, 255], accent: [230, 205, 125, 255], cubes: DINOSAUR },
-    Preset { key: "house", name: "House", about: "A compact building model with a pitched roof, door and windows.", color: [170, 120, 75, 255], accent: [220, 190, 120, 255], cubes: HOUSE },
+    Preset { key: "car", name: "Car", about: "A sporty car with glass cabin, lights, bumpers, spoiler and four wheels that can spin." },
+    Preset { key: "plane", name: "Plane", about: "A small propeller plane with wings, tail, cockpit glass, landing gear and a spinning propeller." },
+    Preset { key: "helicopter", name: "Helicopter", about: "A helicopter with glass nose, engine, tail boom, skids and spinning main and tail rotors." },
+    Preset { key: "boat", name: "Boat", about: "A sailboat with a painted hull, wooden deck, cabin, mast, sails and rudder." },
+    Preset { key: "train", name: "Train", about: "A steam locomotive with boiler, chimney, cab, coal box, cowcatcher and six wheels." },
+    Preset { key: "rocket", name: "Rocket", about: "A space rocket with nose cone, window, fins, engine and a flame you can animate." },
+    Preset { key: "robot", name: "Robot", about: "A robot with head, glowing visor, antenna, arms and legs, all on bones ready to animate." },
+    Preset { key: "dragon", name: "Dragon", about: "A scaly dragon with horns, jaw, four legs, a two-part tail and wings on their own bones." },
+    Preset { key: "dinosaur", name: "Dinosaur", about: "A two-legged dinosaur with teeth, a jaw that opens, small arms, strong legs and a long tail." },
+    Preset { key: "house", name: "House", about: "A cottage with stone base, log corners, windows, a door that opens, chimney and stepped roof." },
 ];
 
 pub fn preset(key: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.key == key)
 }
 
+/// Where each cube's box texture sits, and the texture size.
+struct Layout {
+    uv: Vec<[u32; 2]>,
+    w: u32,
+    h: u32,
+}
+
+fn region(s: [f32; 3]) -> (u32, u32) {
+    let (w, h, d) = (s[0].ceil() as u32, s[1].ceil() as u32, s[2].ceil() as u32);
+    (2 * (w + d), h + d)
+}
+
+/// Packs the cubes' texture areas in rows, tallest first.
+fn layout(b: &Build) -> Layout {
+    let width = b.cubes.iter().map(|c| region(c.s).0).max().unwrap_or(16).max(64).next_power_of_two().max(128);
+    let mut order: Vec<usize> = (0..b.cubes.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse((region(b.cubes[i].s).1, region(b.cubes[i].s).0)));
+    let mut uv = vec![[0u32; 2]; b.cubes.len()];
+    let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
+    for i in order {
+        let (w, h) = region(b.cubes[i].s);
+        if x + w > width {
+            x = 0;
+            y += row;
+            row = 0;
+        }
+        uv[i] = [x, y];
+        x += w;
+        row = row.max(h);
+    }
+    let h = (y + row).max(16).next_power_of_two();
+    Layout { uv, w: width, h }
+}
+
 pub fn geometry_json(namespace: &str, entity_id: &str, key: &str) -> Result<Value, String> {
-    let p = preset(key).ok_or_else(|| format!("Unknown model template: {key}"))?;
-    let cubes: Vec<Value> = p.cubes.iter().enumerate().map(|(i, c)| {
-        json!({
-            "origin": c.origin,
-            "size": c.size,
-            "uv": [((i % 2) * 128) as u32, ((i / 2) * 64) as u32]
-        })
-    }).collect();
+    preset(key).ok_or_else(|| format!("Unknown model template: {key}"))?;
+    let b = model_designs::design(key);
+    let lay = layout(&b);
+    let mut bones: Vec<Value> = vec![];
+    for bone in &b.bones {
+        let cubes: Vec<Value> = b
+            .cubes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.bone == bone.name)
+            .map(|(i, c)| {
+                let mut v = json!({ "origin": c.o, "size": c.s, "uv": lay.uv[i] });
+                if let Some((rot, pivot)) = c.rot {
+                    v["rotation"] = json!(rot);
+                    v["pivot"] = json!(pivot);
+                }
+                if c.inflate != 0.0 {
+                    v["inflate"] = json!(c.inflate);
+                }
+                v
+            })
+            .collect();
+        let mut v = json!({ "name": bone.name, "pivot": bone.pivot });
+        if let Some(p) = bone.parent {
+            v["parent"] = json!(p);
+        }
+        if bone.rot != [0.0; 3] {
+            v["rotation"] = json!(bone.rot);
+        }
+        if !cubes.is_empty() {
+            v["cubes"] = json!(cubes);
+        }
+        bones.push(v);
+    }
+    let (c, r) = extent(&b);
     Ok(json!({
         "format_version": "1.12.0",
         "minecraft:geometry": [{
             "description": {
                 "identifier": format!("geometry.{namespace}_{entity_id}"),
-                "texture_width": 256,
-                "texture_height": 512,
-                "visible_bounds_width": 4,
-                "visible_bounds_height": 4,
-                "visible_bounds_offset": [0, 1, 0]
+                "texture_width": lay.w,
+                "texture_height": lay.h,
+                "visible_bounds_width": ((r * 2.0 / 16.0).ceil() + 1.0),
+                "visible_bounds_height": ((r * 2.0 / 16.0).ceil() + 1.0),
+                "visible_bounds_offset": [0, (c / 16.0 * 10.0).round() / 10.0, 0]
             },
-            "bones": [{
-                "name": "root",
-                "pivot": [0, 0, 0],
-                "cubes": cubes
-            }]
+            "bones": bones
         }]
     }))
 }
 
-pub fn texture_for(key: &str) -> Pixels {
-    let p = preset(key).unwrap_or(&PRESETS[6]);
-    let mut px = Pixels::new(256, 512);
-    for y in 0..512 {
-        for x in 0..256 {
-            let tile_x = x / 128;
-            let tile_y = y / 64;
-            let idx = tile_y * 2 + tile_x;
-            let active = idx < p.cubes.len();
-            let edge = x % 128 < 2 || x % 128 > 125 || y % 64 < 2 || y % 64 > 61;
-            let base = if !active {
-                [40, 44, 50, 255]
+/// The model's middle height and half its size, in model pixels.
+fn extent(b: &Build) -> (f32, f32) {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for c in &b.cubes {
+        for i in 0..3 {
+            lo[i] = lo[i].min(c.o[i]);
+            hi[i] = hi[i].max(c.o[i] + c.s[i]);
+        }
+    }
+    let r = (0..3).map(|i| hi[i] - lo[i]).fold(0.0f32, f32::max) / 2.0;
+    ((lo[1] + hi[1]) / 2.0, r)
+}
+
+fn noise(x: u32, y: u32, seed: u32) -> f32 {
+    let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ seed.wrapping_mul(2_246_822_519);
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    h ^= h >> 16;
+    (h & 0xffff) as f32 / 32767.5 - 1.0
+}
+
+fn tint(c: Rgba, k: f32) -> Rgba {
+    [(c[0] as f32 * k).clamp(0.0, 255.0) as u8, (c[1] as f32 * k).clamp(0.0, 255.0) as u8, (c[2] as f32 * k).clamp(0.0, 255.0) as u8, c[3]]
+}
+
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    [l(a[0], b[0]), l(a[1], b[1]), l(a[2], b[2]), 255]
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Top,
+    Bottom,
+    /// The two ends along x: the side of a wheel, the face of a log...
+    EndX,
+    /// The front and back.
+    EndZ,
+}
+
+/// The colour of one texel of a face. (x, y) count from the face's top-left; (w, h) is its size.
+fn texel(mat: Mat, side: Side, x: u32, y: u32, w: u32, h: u32, seed: u32) -> Rgba {
+    let base = mat.c;
+    let n = noise(x, y, seed);
+    let border = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+    let c = match mat.s {
+        Style::Paint => {
+            let mut c = tint(base, 1.0 + n * 0.03);
+            if y == 0 && h > 2 && side != Side::Bottom {
+                c = tint(base, 1.12);
+            }
+            if y + 1 == h && h > 2 {
+                c = tint(base, 0.82);
+            }
+            c
+        }
+        Style::Metal => {
+            let streak = noise(0, y, seed ^ 77) * 0.05;
+            let mut c = tint(base, 1.0 + streak + n * 0.025);
+            if border {
+                c = tint(base, 0.78);
+            }
+            if (x == 1 || x + 2 == w) && (y == 1 || y + 2 == h) && w > 4 && h > 4 {
+                c = tint(base, 1.25); // rivets
+            }
+            c
+        }
+        Style::Chrome => {
+            let t = if h > 1 { y as f32 / (h - 1) as f32 } else { 0.5 };
+            tint(base, 1.12 - t * 0.35 + n * 0.02)
+        }
+        Style::Glass => {
+            if border {
+                tint(base, 0.55)
             } else {
-                match (key, idx) {
-                    ("car", 2..=5) => [35, 39, 46, 255],
-                    ("car", 6..=7) => [215, 230, 235, 255],
-                    ("plane", 4) => [70, 145, 205, 255],
-                    ("helicopter", 4..=5) => [45, 55, 65, 255],
-                    ("train", 3..=6) => [45, 48, 54, 255],
-                    ("rocket", 3..=5) => [205, 75, 55, 255],
-                    ("robot", 2..=3) => [70, 210, 205, 255],
-                    ("house", 1..=3) => [115, 72, 44, 255],
-                    ("house", 4..=5) => [100, 175, 210, 255],
-                    _ => p.color,
+                let streak = ((x + y) % 7 == 0) || ((x + y + 1) % 7 == 0 && w > 5);
+                let c = tint(base, 0.9 + (1.0 - y as f32 / h.max(1) as f32) * 0.25);
+                if streak { mix(c, [235, 248, 255, 255], 0.55) } else { c }
+            }
+        }
+        Style::Tire => {
+            if side == Side::EndX && w >= 4 && h >= 4 {
+                // the wheel's side: tyre, rim and hub
+                let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let r = cx.min(cy);
+                if d < r * 0.25 {
+                    [70, 74, 80, 255]
+                } else if d < r * 0.62 {
+                    let spoke = (x as i32 - cx as i32).abs() <= 0 || (y as i32 - cy as i32).abs() <= 0;
+                    if spoke { [150, 156, 164, 255] } else { [196, 202, 210, 255] }
+                } else if d < r * 0.72 {
+                    [120, 124, 130, 255]
+                } else {
+                    tint(base, 1.0 + n * 0.08)
                 }
-            };
-            let color = if edge {
-                [20, 24, 30, 255]
-            } else if (x + y + idx * 7) % 17 == 0 {
-                p.accent
-            } else if (x / 4 + y / 4) % 2 == 0 {
-                base
+            } else if (x + y / 2) % 3 == 0 {
+                tint(base, 0.7)
             } else {
-                shade(base, 0.82)
-            };
-            px.set(x, y, color);
+                tint(base, 1.0 + n * 0.08)
+            }
+        }
+        Style::Light => {
+            let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+            let d = ((x as f32 - cx).abs() / cx.max(0.5)).max((y as f32 - cy).abs() / cy.max(0.5));
+            mix(base, [255, 255, 250, 255], (1.0 - d).max(0.0) * 0.5)
+        }
+        Style::Plank => {
+            let seam = y % 4 == 3;
+            let joint = (x + (y / 4) * 5) % 11 == 0;
+            let grain = noise(x / 3, y, seed) * 0.06;
+            if seam || joint { tint(base, 0.7) } else { tint(base, 1.0 + grain + n * 0.03) }
+        }
+        Style::Log => match side {
+            Side::Top | Side::Bottom if w > 2 && h > 2 => {
+                let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
+                let d = (x as f32 - cx).abs().max((y as f32 - cy).abs());
+                if border { tint(base, 0.8) } else if (d as u32) % 2 == 0 { mix(base, [214, 176, 120, 255], 0.55) } else { mix(base, [190, 150, 98, 255], 0.5) }
+            }
+            _ => {
+                if (x + (noise(x, 0, seed) * 2.0).abs() as u32) % 3 == 0 { tint(base, 0.74) } else { tint(base, 1.0 + n * 0.06) }
+            }
+        },
+        Style::Stone => {
+            let cell = noise(x / 3, y / 3, seed);
+            let crack = x % 3 == 0 && noise(x, y / 3, seed ^ 9) > 0.3;
+            if crack { tint(base, 0.72) } else { tint(base, 1.0 + cell * 0.12 + n * 0.04) }
+        }
+        Style::Brick => {
+            let row = y / 3;
+            let mortar = y % 3 == 2 || (x + if row % 2 == 0 { 0 } else { 3 }) % 6 == 5;
+            if mortar { [186, 180, 170, 255] } else { tint(base, 1.0 + noise(x / 6, row, seed) * 0.1 + n * 0.03) }
+        }
+        Style::Shingle => {
+            let row = y / 2;
+            let edge = y % 2 == 1 || (x + if row % 2 == 0 { 0 } else { 2 }) % 4 == 3;
+            if edge { tint(base, 0.74) } else { tint(base, 1.0 + noise(x / 4, row, seed) * 0.1 + n * 0.03) }
+        }
+        Style::Plaster => tint(base, 1.0 + n * 0.035 + if noise(x, y, seed ^ 3) > 0.92 { -0.12 } else { 0.0 }),
+        Style::Scales => {
+            let row = y / 2;
+            let sx = (x + if row % 2 == 0 { 0 } else { 1 }) % 3;
+            let k = if y % 2 == 1 { 0.8 } else if sx == 1 { 1.1 } else { 0.95 };
+            let belly_light = if side == Side::Bottom { 1.15 } else { 1.0 };
+            tint(base, k * belly_light + n * 0.03)
+        }
+        Style::Belly => {
+            if y % 3 == 2 { tint(base, 0.84) } else { tint(base, 1.0 + n * 0.03) }
+        }
+        Style::Membrane => {
+            let vein = (x + y) % 6 == 0 || x % 8 == 0;
+            if vein { tint(base, 0.68) } else { tint(base, 1.0 + n * 0.05) }
+        }
+        Style::Fabric => tint(base, if (x + y) % 2 == 0 { 1.0 } else { 0.95 } + n * 0.02),
+        Style::Rubber => tint(base, 1.0 + n * 0.1),
+        Style::Screen => {
+            if border {
+                [20, 22, 26, 255]
+            } else if (x % 2 == 1) && ((y + x / 2) % 2 == 0) {
+                [70, 220, 210, 255]
+            } else {
+                tint(base, 1.0 + n * 0.1)
+            }
+        }
+        Style::Horn => {
+            let t = if h > 1 { y as f32 / (h - 1) as f32 } else { 0.0 };
+            tint(base, 1.05 - t * 0.25 + n * 0.03)
+        }
+        Style::Teeth => {
+            if x % 2 == 1 { [70, 40, 36, 255] } else { tint(base, 1.0 + n * 0.03) }
+        }
+        Style::Eye => {
+            if w >= 2 && x == w / 2 { [20, 18, 16, 255] } else { base }
+        }
+    };
+    // A little shading by side, so the model reads well in the game's flat light.
+    match side {
+        Side::Top => tint(c, 1.04),
+        Side::Bottom => tint(c, 0.8),
+        _ => c,
+    }
+}
+
+pub fn texture_for(key: &str) -> Pixels {
+    let b = model_designs::design(key);
+    let lay = layout(&b);
+    let mut px = Pixels::new(lay.w as usize, lay.h as usize);
+    for (i, c) in b.cubes.iter().enumerate() {
+        let [u, v] = lay.uv[i];
+        let (w, h, d) = (c.s[0].ceil() as u32, c.s[1].ceil() as u32, c.s[2].ceil() as u32);
+        // (left, top, width, height, side) of each face in the box layout
+        let faces = [
+            (u + d, v, w, d, Side::Top),
+            (u + d + w, v, w, d, Side::Bottom),
+            (u, v + d, d, h, Side::EndX),
+            (u + d, v + d, w, h, Side::EndZ),
+            (u + d + w, v + d, d, h, Side::EndX),
+            (u + 2 * d + w, v + d, w, h, Side::EndZ),
+        ];
+        for (fi, (fx, fy, fw, fh, side)) in faces.into_iter().enumerate() {
+            for y in 0..fh {
+                for x in 0..fw {
+                    let col = texel(c.m, side, x, y, fw, fh, (i * 7 + fi) as u32);
+                    px.set((fx + x) as usize, (fy + y) as usize, col);
+                }
+            }
         }
     }
     px
 }
 
-fn shade(c: Rgba, factor: f32) -> Rgba {
-    [
-        (c[0] as f32 * factor).round() as u8,
-        (c[1] as f32 * factor).round() as u8,
-        (c[2] as f32 * factor).round() as u8,
-        c[3],
-    ]
-}
-
-/// A crisp pixel-art thumbnail for the model gallery.
+/// A picture of the model itself, drawn in 3D from the front left.
 pub fn preview_icon(key: &str) -> Pixels {
-    let p = preset(key).unwrap_or(&PRESETS[6]);
-    let mut img = Pixels::new(32, 32);
-    let base = p.color;
-    let highlight = p.accent;
-    let dark = shade(base, 0.48);
-    for y in 0..32 {
-        for x in 0..32 {
-            img.set(x, y, [25, 29, 35, 0]);
-        }
-    }
-    let (left, right, top, bottom) = match key {
-        "plane" => (3, 29, 8, 24),
-        "helicopter" => (3, 29, 10, 23),
-        "boat" => (4, 28, 11, 25),
-        "rocket" => (9, 23, 3, 29),
-        "train" => (8, 24, 6, 27),
-        "house" => (4, 28, 6, 28),
-        "robot" => (7, 25, 4, 29),
-        "dragon" | "dinosaur" => (3, 29, 7, 26),
-        _ => (4, 28, 9, 25),
-    };
-    for y in top..=bottom {
-        for x in left..=right {
-            let body = match key {
-                "plane" => (y >= 14 && y <= 18) || ((x >= 13 && x <= 18) && y >= 5 && y <= 27),
-                "helicopter" => (y >= 14 && y <= 20 && x >= 9 && x <= 22) || (y >= 12 && y <= 13 && x >= 2 && x <= 29) || (x >= 12 && x <= 19 && y >= 22 && y <= 24),
-                "boat" => y >= 17 && x >= 7 && x <= 25 || (x >= 15 && x <= 17 && y >= 7 && y <= 20),
-                "rocket" => x >= 12 && x <= 19 && y >= 7 && y <= 25 || (y >= 3 && y <= 11 && x >= 14 && x <= 17),
-                "train" => x >= 9 && x <= 23 && y >= 9 && y <= 25 || (y >= 5 && y <= 11 && x >= 12 && x <= 20),
-                "robot" => (x >= 11 && x <= 21 && y >= 4 && y <= 13) || (x >= 8 && x <= 24 && y >= 14 && y <= 22) || ((x >= 9 && x <= 13 || x >= 19 && x <= 23) && y >= 23),
-                "dragon" => (x >= 9 && x <= 22 && y >= 12 && y <= 20) || (x >= 18 && x <= 26 && y >= 8 && y <= 14) || (x >= 2 && x <= 12 && y >= 9 && y <= 16) || (x >= 5 && x <= 9 && y >= 21 && y <= 25),
-                "dinosaur" => (x >= 7 && x <= 21 && y >= 12 && y <= 21) || (x >= 18 && x <= 27 && y >= 8 && y <= 15) || (x >= 5 && x <= 11 && y >= 22 && y <= 27),
-                "house" => (x >= 7 && x <= 25 && y >= 15 && y <= 26) || (x >= 3 && x <= 28 && y >= 7 && y <= 16 && ((x + y) % 4 == 0 || y <= 9)),
-                _ => y >= 14 && y <= 21 && x >= 5 && x <= 26 || (x >= 10 && x <= 21 && y >= 8 && y <= 14),
-            };
-            if body {
-                img.set(x, y, if x == left || y == top || x == right || y == bottom { dark } else { base });
-            }
-        }
-    }
-    for x in (left + 2)..=(right.saturating_sub(2)) {
-        if x % 5 == 0 {
-            img.set(x, bottom.min(28), highlight);
-        }
-    }
-    img
+    let model = geometry_json("preview", "model", key).ok().and_then(|g| crate::geo::parse(&g).ok());
+    let Some(model) = model else { return Pixels::new(96, 96) };
+    let tex = texture_for(key);
+    let view = crate::geo::View { yaw: 0.7, pitch: 0.38, zoom: 1.05 };
+    crate::geo::render(&model, Some(&tex), 128, 128, view, &crate::geo::Options { ss: 3, floor: false, background: [0, 0, 0, 0], tight: true })
 }
 
 #[derive(Clone, Debug)]
@@ -368,7 +444,28 @@ pub fn install_preset(addon: &Addon, entity: &mut EntityDef, key: &str) -> Resul
     entity.model = "custom".into();
     entity.geometry = geometry_id;
     entity.animate = false;
+    // A hit box that fits the model, so it can be hit and doesn't sink into walls.
+    let (w, h) = footprint(key);
+    entity.width = w;
+    entity.height = h;
     Ok(())
+}
+
+/// The model's width (the larger of its two sides) and height, in blocks, rounded to a tenth.
+pub fn footprint(key: &str) -> (f32, f32) {
+    let b = model_designs::design(key);
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for c in &b.cubes {
+        for i in 0..3 {
+            lo[i] = lo[i].min(c.o[i]);
+            hi[i] = hi[i].max(c.o[i] + c.s[i]);
+        }
+    }
+    let r = |v: f32| ((v / 16.0) * 10.0).round() / 10.0;
+    // Long models (a train, a plane) use their narrower side, as the game's hit box is square.
+    let side = (hi[0] - lo[0]).min(hi[2] - lo[2]);
+    (r(side).max(0.3), r(hi[1] - lo[1].max(0.0)).max(0.3))
 }
 
 #[cfg(test)]
@@ -381,12 +478,28 @@ mod tests {
             let v = geometry_json("test", "model", p.key).unwrap();
             let raw = serde_json::to_string(&v).unwrap();
             let (_, bones, [w, h]) = content::read_geometry(&raw).unwrap();
-            assert_eq!(w, 256);
-            assert_eq!(h, 512);
-            assert_eq!(bones, vec!["root"]);
             let px = texture_for(p.key);
-            assert_eq!((px.w, px.h), (256, 512));
-            assert_eq!((preview_icon(p.key).w, preview_icon(p.key).h), (32, 32));
+            assert_eq!((px.w as u32, px.h as u32), (w, h), "{}", p.key);
+            assert!(bones.len() >= 3, "{} has bones to animate", p.key);
+            // every cube's texture area is inside the texture and none overlap
+            let b = model_designs::design(p.key);
+            let lay = layout(&b);
+            let mut used = vec![false; (w * h) as usize];
+            for (i, c) in b.cubes.iter().enumerate() {
+                let (rw, rh) = region(c.s);
+                for y in lay.uv[i][1]..lay.uv[i][1] + rh {
+                    for x in lay.uv[i][0]..lay.uv[i][0] + rw {
+                        assert!(x < w && y < h, "{} cube {i} outside texture", p.key);
+                        assert!(!used[(y * w + x) as usize], "{} cube {i} overlaps", p.key);
+                        used[(y * w + x) as usize] = true;
+                    }
+                }
+            }
+            // the geometry reads back with every cube, and the picture shows the model
+            let model = crate::geo::parse(&v).unwrap();
+            assert!(model.faces.len() >= b.cubes.len() * 5, "{}", p.key);
+            let pic = preview_icon(p.key);
+            assert!(pic.data.iter().filter(|c| c[3] > 200).count() > 800, "{} picture", p.key);
         }
     }
 
@@ -405,5 +518,26 @@ mod tests {
         assert_eq!(templates.len(), 1);
         assert_eq!(templates[0].geometry_path, saved);
         assert!(templates[0].texture_path.as_ref().is_some_and(|p| p.is_file()));
+    }
+}
+
+#[cfg(test)]
+mod look {
+    /// Draws every template from a few sides into /tmp/models, to check the work by eye.
+    #[test]
+    #[ignore]
+    fn draw_templates() {
+        std::fs::create_dir_all("/tmp/models").unwrap();
+        for p in &super::PRESETS {
+            let g = super::geometry_json("t", "m", p.key).unwrap();
+            let model = crate::geo::parse(&g).unwrap();
+            let tex = super::texture_for(p.key);
+            std::fs::write(format!("/tmp/models/{}_tex.png", p.key), tex.png()).unwrap();
+            for (i, (yaw, pitch)) in [(0.7f32, 0.35f32), (2.6, 0.35), (-1.2, 0.35), (0.0, 1.4)].iter().enumerate() {
+                let px = crate::geo::render(&model, Some(&tex), 360, 360, crate::geo::View { yaw: *yaw, pitch: *pitch, zoom: 1.0 }, &crate::geo::Options { ss: 2, floor: true, background: [22, 26, 32, 255], tight: false });
+                std::fs::write(format!("/tmp/models/{}_{i}.png", p.key), px.png()).unwrap();
+            }
+            std::fs::write(format!("/tmp/models/{}_icon.png", p.key), super::preview_icon(p.key).png()).unwrap();
+        }
     }
 }

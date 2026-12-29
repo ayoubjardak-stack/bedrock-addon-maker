@@ -55,6 +55,7 @@ pub struct PartEditor {
     pub geo_size: [u32; 2],
     pub preview_yaw: f32,
     pub preview_pitch: f32,
+    pub preview_zoom: f32,
     pub error: Option<String>,
     /// The texture library is showing in place of the canvas.
     pub library_open: bool,
@@ -93,6 +94,7 @@ impl PartEditor {
             geo_size: [64, 64],
             preview_yaw: 0.65,
             preview_pitch: 0.42,
+            preview_zoom: 1.0,
             error: None,
             library_open: false,
             library: vec![],
@@ -282,7 +284,7 @@ impl PartEditor {
                 } else if custom_model && self.right_tab == self.painters.len() + 1 {
                     if let PartDef::Entity(entity) = &self.draft {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Drag the preview to rotate the model.").size(12.5).color(MUTED));
+                            ui.label(RichText::new("Drag to turn the model, scroll to zoom, double-click to reset.").size(12.5).color(MUTED));
                             if let Some(path) = find_geometry_path(addon, &entity.geometry) {
                                 if button(ui, Look::Outline, Some(Icon::Open), "Edit in Blockbench", 0.0, 34.0)
                                     .on_hover_text("Open the model in the Blockbench editor inside Fire Maker.")
@@ -294,7 +296,10 @@ impl PartEditor {
                                 ui.label(RichText::new("Geometry file not found in this add-on.").size(12.5).color(DANGER));
                             }
                         });
-                        draw_model_preview(ui, addon, &entity.geometry, &mut self.preview_yaw, &mut self.preview_pitch);
+                        let skin = self.painters.first().map(|(_, p)| &p.px);
+                        let mut view = crate::geo::View { yaw: self.preview_yaw, pitch: self.preview_pitch, zoom: self.preview_zoom };
+                        draw_model_preview(ui, addon, &entity.geometry, skin, &mut view);
+                        (self.preview_yaw, self.preview_pitch, self.preview_zoom) = (view.yaw, view.pitch, view.zoom);
                     }
                 } else {
                     let files = self.preview_files(&ns);
@@ -1056,7 +1061,28 @@ impl PartEditor {
     }
 }
 
+/// The model file with this geometry id. The answer is kept for a moment, because the
+/// 3D Preview asks every frame and reading every model file each time is slow.
 fn find_geometry_path(addon: &Addon, id: &str) -> Option<std::path::PathBuf> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    type Memo = HashMap<(std::path::PathBuf, String), (Instant, Option<std::path::PathBuf>)>;
+    static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = (addon.rp_dir(), id.to_string());
+    if let Some((at, found)) = MEMO.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        if at.elapsed() < Duration::from_secs(2) && found.as_ref().is_none_or(|p| p.is_file()) {
+            return found;
+        }
+    }
+    let found = scan_geometry_path(addon, id);
+    if let Ok(mut m) = MEMO.lock() {
+        m.insert(key, (Instant::now(), found.clone()));
+    }
+    found
+}
+
+fn scan_geometry_path(addon: &Addon, id: &str) -> Option<std::path::PathBuf> {
     let dir = addon.rp_dir().join("models");
     for rel in crate::project::list_files(&dir) {
         let path = dir.join(rel);
@@ -1121,140 +1147,128 @@ pub fn replace_model_from_file(
     Ok((bones, size))
 }
 
-fn json_vec3(v: &Value) -> Option<[f32; 3]> {
-    let a = v.as_array()?;
-    if a.len() < 3 {
-        return None;
-    }
-    Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32])
+
+/// What the 3D Preview keeps between frames.
+#[derive(Clone)]
+struct PreviewCache {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    model: std::sync::Arc<Result<crate::geo::Model, String>>,
+    drawn_for: u64,
+    picture: Option<egui::TextureHandle>,
 }
 
-/// Draws an interactive isometric preview of Bedrock geometry.
-fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, yaw: &mut f32, pitch: &mut f32) {
+fn pixels_hash(px: Option<&art::Pixels>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(px) = px {
+        (px.w, px.h).hash(&mut h);
+        px.data.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Draws the model in 3D with its texture: drag to turn, scroll to zoom, double-click to reset.
+fn draw_model_preview(ui: &mut Ui, addon: &Addon, id: &str, skin: Option<&art::Pixels>, view: &mut crate::geo::View) {
     let Some(path) = find_geometry_path(addon, id) else {
         ui.label(RichText::new("The model geometry file could not be found.").color(DANGER));
         return;
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        ui.label(RichText::new("The model geometry file could not be read.").color(DANGER));
-        return;
-    };
-    let Ok(data) = crate::project::parse_json_lenient(&text) else {
-        ui.label(RichText::new("The model geometry JSON is invalid.").color(DANGER));
-        return;
-    };
-    let Some(geometries) = data["minecraft:geometry"].as_array() else {
-        ui.label(RichText::new("No Bedrock geometry was found in this file.").color(DANGER));
-        return;
-    };
-
-    let mut source_cubes = Vec::new();
-    for geometry in geometries {
-        if let Some(bones) = geometry["bones"].as_array() {
-            for bone in bones {
-                if let Some(items) = bone["cubes"].as_array() {
-                    for cube in items {
-                        if let (Some(origin), Some(size)) = (json_vec3(&cube["origin"]), json_vec3(&cube["size"])) {
-                            source_cubes.push((origin, size));
-                        }
-                    }
-                }
-            }
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let cache_id = egui::Id::unique(("model_preview", addon.slug.as_str(), id));
+    let mut cache: PreviewCache = ui
+        .ctx()
+        .data(|d| d.get_temp::<PreviewCache>(cache_id))
+        .filter(|c| c.path == path && c.modified == modified)
+        .unwrap_or_else(|| {
+            let model = std::fs::read_to_string(&path)
+                .map_err(|e| format!("The model file could not be read: {e}"))
+                .and_then(|t| crate::project::parse_json_lenient(&t).map_err(|e| format!("The model file isn't valid JSON: {e}")))
+                .and_then(|v| crate::geo::parse(&v));
+            PreviewCache { path: path.clone(), modified, model: std::sync::Arc::new(model), drawn_for: 0, picture: None }
+        });
+    let model = cache.model.clone();
+    let model = match model.as_ref() {
+        Ok(m) if !m.faces.is_empty() => m,
+        Ok(_) => {
+            ui.label(RichText::new("This geometry has no cubes to preview.").color(MUTED));
+            return;
         }
-    }
-    if source_cubes.is_empty() {
-        ui.label(RichText::new("This geometry has no cubes to preview.").color(MUTED));
-        return;
-    }
+        Err(e) => {
+            ui.label(RichText::new(e).color(DANGER));
+            return;
+        }
+    };
 
-    let view_h = ui.available_height().clamp(250.0, 420.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), view_h), egui::Sense::drag());
+    let view_h = ui.available_height().clamp(280.0, 520.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), view_h), egui::Sense::click_and_drag());
     if response.dragged() {
-        let delta = ui.input(|i| i.pointer.delta());
-        *yaw += delta.x * 0.012;
-        *pitch = (*pitch + delta.y * 0.008).clamp(-1.1, 1.1);
-        ui.ctx().request_repaint();
+        let delta = response.drag_delta();
+        view.yaw += delta.x * 0.012;
+        view.pitch = (view.pitch + delta.y * 0.008).clamp(-1.45, 1.45);
     }
-
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 12.0, Color32::from_rgb(22, 26, 32));
-    painter.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-
-    let cy = yaw.cos();
-    let sy = yaw.sin();
-    let cp = pitch.cos();
-    let sp = pitch.sin();
-    let project = |point: [f32; 3]| {
-        let rx = point[0] * cy - point[2] * sy;
-        let rz = point[0] * sy + point[2] * cy;
-        let ry = point[1] * cp - rz * sp;
-        let depth = point[1] * sp + rz * cp;
-        [rx, -ry, depth]
-    };
-
-    let mut projected: Vec<(f32, [[f32; 3]; 8])> = Vec::new();
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for (origin, size) in source_cubes {
-        let x = origin[0];
-        let y = origin[1];
-        let z = origin[2];
-        let w = size[0];
-        let h = size[1];
-        let d = size[2];
-        let points = [
-            [x, y, z],
-            [x + w, y, z],
-            [x + w, y + h, z],
-            [x, y + h, z],
-            [x, y, z + d],
-            [x + w, y, z + d],
-            [x + w, y + h, z + d],
-            [x, y + h, z + d],
-        ].map(project);
-        for point in &points {
-            min_x = min_x.min(point[0]);
-            max_x = max_x.max(point[0]);
-            min_y = min_y.min(point[1]);
-            max_y = max_y.max(point[1]);
+    if response.hovered() {
+        let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
+        if scroll != 0.0 {
+            view.zoom = (view.zoom * (1.0 + scroll * 0.0015)).clamp(0.3, 6.0);
         }
-        let depth = points.iter().map(|point| point[2]).sum::<f32>() / 8.0;
-        projected.push((depth, points));
     }
-    projected.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if response.double_clicked() {
+        *view = crate::geo::View::default();
+    }
 
-    let span_x = (max_x - min_x).max(1.0);
-    let span_y = (max_y - min_y).max(1.0);
-    let scale = ((rect.width() - 56.0) / span_x).min((rect.height() - 72.0) / span_y).max(1.0);
-    let center = rect.center() + egui::vec2(0.0, -5.0);
-    let map = |point: [f32; 3]| {
-        egui::pos2(
-            center.x + (point[0] - (min_x + max_x) * 0.5) * scale,
-            center.y + (point[1] - (min_y + max_y) * 0.5) * scale,
-        )
+    // Draw again only when something changed.
+    let ppp = ui.ctx().pixels_per_point();
+    let (w, h) = (((rect.width() * ppp) as usize).clamp(64, 1400), ((rect.height() * ppp) as usize).clamp(64, 1000));
+    let moving = response.dragged();
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut k = std::collections::hash_map::DefaultHasher::new();
+        (view.yaw.to_bits(), view.pitch.to_bits(), view.zoom.to_bits(), w, h, moving).hash(&mut k);
+        pixels_hash(skin).hash(&mut k);
+        k.finish()
     };
-    for (_, points) in projected {
-        let draw_face = |indices: [usize; 4], color: Color32| {
-            let vertices = indices.map(|i| map(points[i]));
-            painter.add(egui::Shape::convex_polygon(
-                vertices.to_vec(),
-                color,
-                egui::Stroke::new(1.0, Color32::from_rgb(28, 32, 38)),
-            ));
-        };
-        draw_face([4, 5, 6, 7], Color32::from_rgb(82, 135, 190));
-        draw_face([1, 5, 6, 2], Color32::from_rgb(52, 91, 139));
-        draw_face([3, 2, 6, 7], Color32::from_rgb(142, 181, 222));
+    if cache.picture.is_none() || cache.drawn_for != key {
+        let opt = crate::geo::Options { ss: if moving { 1 } else { 2 }, floor: true, background: [22, 26, 32, 255], tight: false };
+        let px = crate::geo::render(model, skin, w, h, *view, &opt);
+        let image = egui::ColorImage::from_rgba_unmultiplied([px.w, px.h], &px.flat());
+        match &mut cache.picture {
+            Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+            None => cache.picture = Some(ui.ctx().load_texture("model_preview", image, egui::TextureOptions::LINEAR)),
+        }
+        cache.drawn_for = key;
     }
-    painter.text(
-        rect.left_bottom() + egui::vec2(14.0, -12.0),
-        egui::Align2::LEFT_BOTTOM,
-        "Drag to rotate · geometry preview",
-        FontId::proportional(12.0),
-        MUTED,
-    );
+    let painter = ui.painter_at(rect);
+    if let Some(t) = &cache.picture {
+        let shape = egui::epaint::RectShape::filled(rect, 12.0, Color32::WHITE).with_texture(t.id(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+        painter.add(shape);
+    }
+    painter.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    let cubes = model.faces.len() / 6;
+    let mut info = format!("{} bones · about {} cubes · texture {}×{}", model.bones.len(), cubes.max(1), model.tex_w, model.tex_h);
+    if skin.is_none() {
+        info.push_str(" · no texture yet");
+    }
+    painter.text(rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, info, FontId::proportional(12.0), MUTED);
+    if let Some(px) = skin {
+        // A texture with a different shape than the model expects shows up stretched in the game.
+        let want = model.tex_w / model.tex_h.max(1.0);
+        let have = px.w as f32 / px.h.max(1) as f32;
+        if (want - have).abs() > 0.01 {
+            painter.text(
+                rect.left_top() + egui::vec2(14.0, 12.0),
+                egui::Align2::LEFT_TOP,
+                format!("The texture is {}×{} but the model expects {}×{}, so it will look stretched.", px.w, px.h, model.tex_w, model.tex_h),
+                FontId::proportional(12.5),
+                DANGER,
+            );
+        }
+    }
+    let reset = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-96.0, 10.0), egui::vec2(86.0, 26.0));
+    if ui.put(reset, egui::Button::new(RichText::new("Reset view").size(12.0))).clicked() {
+        *view = crate::geo::View::default();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(cache_id, cache));
 }
 
 /// Lets you pick a Blockbench .geo.json and copies it into the resource pack.

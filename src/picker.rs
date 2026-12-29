@@ -573,7 +573,142 @@ fn mob_face(def: &EntityDef) -> Pixels {
     p
 }
 
+/// The names Minecraft gives the picture of this tile, best first (empty when the game has
+/// nothing like it). Used to show the game's own pictures from this PC.
+pub fn game_names(make: &Make, tier: &str) -> Vec<String> {
+    let tool_tier: &[&str] = match tier {
+        "wood" => &["wood", "wooden"],
+        "stone" => &["stone"],
+        "gold" => &["gold", "golden"],
+        "diamond" => &["diamond"],
+        "netherite" => &["netherite"],
+        "iron" | "" => &["iron"],
+        _ => &[],
+    };
+    let armor_tier = |t: &str| -> Vec<&'static str> {
+        match t {
+            "leather" => vec!["leather"],
+            "chain" => vec!["chainmail"],
+            "iron" => vec!["iron"],
+            "gold" => vec!["gold", "golden"],
+            "diamond" => vec!["diamond"],
+            "netherite" => vec!["netherite"],
+            _ => vec![],
+        }
+    };
+    let tiered = |names: &[&str]| -> Vec<String> { tool_tier.iter().flat_map(|t| names.iter().map(move |n| format!("{t}_{n}"))).collect() };
+    let list = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    match make {
+        Make::Item(k) => match *k {
+            "sword" => tiered(&["sword"]),
+            "spear" => tiered(&["spear"]),
+            "battle_axe" | "axe" => tiered(&["axe"]),
+            "pickaxe" => tiered(&["pickaxe"]),
+            "shovel" => tiered(&["shovel"]),
+            "hoe" => tiered(&["hoe"]),
+            "mace" => list(&["mace"]),
+            "trident" => list(&["trident"]),
+            "shears" => list(&["shears"]),
+            "bow" => list(&["bow_standby", "bow"]),
+            "crossbow" => list(&["crossbow_standby", "crossbow"]),
+            "throwable" => list(&["snowball"]),
+            "food" => list(&["apple"]),
+            "meal" => list(&["mushroom_stew"]),
+            "drink" => list(&["potion_bottle_drinkable", "potion"]),
+            "fuel" => list(&["coal"]),
+            "helmet" | "chestplate" | "leggings" | "boots" => armor_tier(if tier.is_empty() { "iron" } else { tier }).iter().map(|t| format!("{t}_{k}")).collect(),
+            _ => vec![],
+        },
+        Make::ArmorPiece(k, t) => armor_tier(t).iter().map(|m| format!("{m}_{k}")).collect(),
+        Make::ArmorSet(t) => armor_tier(t).iter().map(|m| format!("{m}_chestplate")).collect(),
+        Make::Throw(icon, ..) => match *icon {
+            "egg" => list(&["egg"]),
+            "pearl" => list(&["ender_pearl"]),
+            "xp_bottle" => list(&["experience_bottle"]),
+            "wind_charge" => list(&["wind_charge"]),
+            _ => vec![],
+        },
+        Make::GoldenFood => list(&["apple_golden", "golden_apple"]),
+        Make::Drawn(k, _) => match *k {
+            "bread" => list(&["bread"]),
+            "carrot" => list(&["carrot"]),
+            "steak" => list(&["beef_cooked", "cooked_beef"]),
+            "ingot" => list(&["iron_ingot"]),
+            "nugget" => list(&["iron_nugget"]),
+            "gem" => list(&["diamond"]),
+            "dust" => list(&["redstone_dust"]),
+            "stick" => list(&["stick"]),
+            _ => vec![],
+        },
+        _ => vec![],
+    }
+}
+
+/// A picture from the game on this PC, made 16 × 16 or kept at its own size when it's square.
+fn game_pixels(names: &[String]) -> Option<Pixels> {
+    if names.is_empty() {
+        return None;
+    }
+    let path = {
+        let s = crate::gameart::store();
+        let game = s.game.as_ref()?;
+        game_path(game, names)?
+    };
+    first_square(&path)
+}
+
+fn game_path(game: &crate::gameart::GameArt, names: &[String]) -> Option<PathBuf> {
+    names.iter().find_map(|n| game.path_for(n))
+}
+
+fn first_square(path: &std::path::Path) -> Option<Pixels> {
+    let px = Pixels::from_png(&std::fs::read(path).ok()?)?;
+    // Some game pictures are strips of animation frames: keep the first square.
+    let side = px.w.min(px.h);
+    let mut out = Pixels::new(side, side);
+    for y in 0..side {
+        for x in 0..side {
+            out.set(x, y, px.get(x, y));
+        }
+    }
+    Some(out)
+}
+
+fn to16(px: &Pixels) -> Pixels {
+    let mut o = Pixels::new(16, 16);
+    for y in 0..16 {
+        for x in 0..16 {
+            o.set(x, y, px.get(x * px.w / 16, y * px.h / 16));
+        }
+    }
+    o
+}
+
+/// The game's own top and side pictures of a block tile.
+fn game_block(look: &str) -> Option<Pixels> {
+    let (top, side): (&[&str], &[&str]) = match look {
+        "block" => (&["grass_carried", "grass_top"], &["grass_side_carried", "grass_side"]),
+        "log" => (&["log_oak_top"], &["log_oak"]),
+        "glass" => (&["glass"], &["glass"]),
+        "leaves" => (&["leaves_oak_carried", "leaves_oak_opaque"], &["leaves_oak_carried", "leaves_oak_opaque"]),
+        "ice" => (&["ice"], &["ice"]),
+        "ore" => (&["diamond_ore"], &["diamond_ore"]),
+        "glowing" => (&["glowstone"], &["glowstone"]),
+        _ => return None,
+    };
+    let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    Some(atlas(&to16(&game_pixels(&names(top))?), &to16(&game_pixels(&names(side))?)))
+}
+
 pub fn picture(make: &Make, tier: &str) -> Pic {
+    if let Make::Block(look) = make {
+        if let Some(a) = game_block(look) {
+            return Pic::Block(a);
+        }
+    }
+    if let Some(px) = game_pixels(&game_names(make, tier)) {
+        return Pic::Flat(px);
+    }
     match make {
         Make::Item(_) | Make::Throw(..) | Make::GoldenFood | Make::Drawn(..) | Make::ArmorPiece(..) => {
             let mut it = item(make, tier).unwrap_or_default();
@@ -616,6 +751,29 @@ pub fn picture(make: &Make, tier: &str) -> Pic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_use_the_games_own_pictures_when_found() {
+        let t = tempfile::tempdir().unwrap();
+        let items = t.path().join("resource_pack/textures/items");
+        std::fs::create_dir_all(&items).unwrap();
+        std::fs::write(t.path().join("resource_pack/textures/item_texture.json"), "{\"texture_data\":{}}").unwrap();
+        for n in ["iron_sword", "gold_sword", "mace", "trident", "iron_spear", "chainmail_helmet", "apple_golden"] {
+            std::fs::write(items.join(format!("{n}.png")), crate::art::item_placeholder_png(n)).unwrap();
+        }
+        let game = crate::gameart::GameArt::open(t.path()).expect("made-up game found");
+        let find = |m: Make, tier: &str| game_path(&game, &game_names(&m, tier)).map(|p| p.file_stem().unwrap().to_string_lossy().to_string());
+        assert_eq!(find(Make::Item("sword"), "iron").as_deref(), Some("iron_sword"));
+        assert_eq!(find(Make::Item("sword"), "gold").as_deref(), Some("gold_sword"));
+        assert_eq!(find(Make::Item("mace"), "").as_deref(), Some("mace"));
+        assert_eq!(find(Make::Item("trident"), "").as_deref(), Some("trident"));
+        assert_eq!(find(Make::Item("spear"), "iron").as_deref(), Some("iron_spear"));
+        assert_eq!(find(Make::ArmorPiece("helmet", "chain"), "").as_deref(), Some("chainmail_helmet"));
+        assert_eq!(find(Make::GoldenFood, "").as_deref(), Some("apple_golden"));
+        // Nothing in the game looks like a dagger, so the app's own drawing stays.
+        assert_eq!(find(Make::Item("dagger"), "iron"), None);
+        assert!(first_square(&items.join("mace.png")).is_some());
+    }
 
     #[test]
     fn every_entry_makes_something_valid() {

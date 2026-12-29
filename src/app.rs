@@ -299,6 +299,9 @@ pub struct AddonMakerApp {
     view: View,
     blockbench: Option<egui_webview::WebViewInstance>,
     blockbench_error: Option<String>,
+    /// A script that opens a big model once Blockbench has loaded.
+    blockbench_script: Option<String>,
+    blockbench_script_seen_loading: bool,
     /// None follows the window width.
     sidebar_wide: Option<bool>,
     template_tex: HashMap<String, TextureHandle>,
@@ -443,6 +446,8 @@ impl AddonMakerApp {
             view: View::Home,
             blockbench,
             blockbench_error,
+            blockbench_script: None,
+            blockbench_script_seen_loading: false,
             sidebar_wide: None,
             template_tex: HashMap::new(),
             show_details: false,
@@ -913,19 +918,32 @@ impl AddonMakerApp {
             }
         };
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("model.geo.json");
-        let mut url = match egui_webview::Url::parse("https://web.blockbench.net/") {
+        let compact = match crate::blockbench::compact_model(&text) {
+            Ok(c) => c,
+            Err(error) => {
+                self.toast(ctx, error, true);
+                return;
+            }
+        };
+        // Small models go in the address, which Blockbench reads when it starts.
+        // Big ones are handed to the page once it has loaded.
+        let (address, script) = match crate::blockbench::address(name, &compact) {
+            Some(a) => (a, None),
+            None => (crate::blockbench::HOME.to_string(), Some(crate::blockbench::load_script(name, &compact))),
+        };
+        let url = match egui_webview::Url::parse(&address) {
             Ok(url) => url,
             Err(error) => {
                 self.toast(ctx, format!("Could not prepare Blockbench: {error}"), true);
                 return;
             }
         };
-        url.query_pairs_mut()
-            .append_pair("loadtype", "json")
-            .append_pair("loadname", name)
-            .append_pair("loaddata", &text);
         match self.blockbench.as_mut() {
-            Some(webview) => webview.load_url(url),
+            Some(webview) => {
+                webview.load_url(url);
+                self.blockbench_script = script;
+                self.blockbench_script_seen_loading = false;
+            }
             None => {
                 let reason = self.blockbench_error.clone().unwrap_or_else(|| "No embedded webview is available in this build.".into());
                 self.toast(ctx, reason, true);
@@ -1229,7 +1247,9 @@ impl AddonMakerApp {
     /// The picture of a Select item tile, made once and kept. The bool says it's a block (drawn in 3D).
     fn picker_tex(&mut self, ctx: &egui::Context, make: &crate::picker::Make, tier: &str) -> (TextureId, bool) {
         let tier = if crate::picker::has_tiers(make) { tier } else { "" };
-        let name = format!("pick/{make:?}/{tier}");
+        // The game's pictures are found a moment after the app opens, so they're part of the name.
+        let game = crate::gameart::store().game.as_ref().map(|g| g.root.display().to_string()).unwrap_or_default();
+        let name = format!("pick/{make:?}/{tier}/{game}");
         let block = matches!(make, crate::picker::Make::Block(_));
         if let Some(t) = self.template_tex.get(&name) {
             return (t.id(), block);
@@ -2408,6 +2428,18 @@ impl AddonMakerApp {
                 if let Some(webview) = self.blockbench.as_mut() {
                     let size = ui.available_size();
                     let _response = webview.ui(ui, size);
+                    if self.blockbench_script.is_some() {
+                        match webview.status() {
+                            egui_webview::PageStatus::Loading { .. } => self.blockbench_script_seen_loading = true,
+                            egui_webview::PageStatus::Loaded { url } if self.blockbench_script_seen_loading && url.host_str() == Some("web.blockbench.net") => {
+                                if let Some(script) = self.blockbench_script.take() {
+                                    webview.evaluate_script(egui_webview::JavaScript(script));
+                                }
+                            }
+                            _ => {}
+                        }
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    }
                 } else {
                     Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(18)).show(ui, |ui| {
                         ui.label(RichText::new("Embedded Blockbench is unavailable in this build.").strong().color(TEXT));

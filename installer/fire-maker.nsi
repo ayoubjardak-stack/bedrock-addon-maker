@@ -61,6 +61,11 @@ Section "${APPNAME}" SecMain
   File "/oname=${EXE}" "${SRCEXE}"
   Delete "$INSTDIR\fire-maker.old.exe"
   Delete "$INSTDIR\fire-maker.new.exe"
+!ifdef WEBVIEW2DLL
+  ; A mingw build needs Microsoft's WebView2 loader beside the exe for the Blockbench panel.
+  ; An MSVC build (like the GitHub one) has it built in, so it passes no WEBVIEW2DLL.
+  File "/oname=WebView2Loader.dll" "${WEBVIEW2DLL}"
+!endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
 
@@ -92,6 +97,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\fire-maker.old.exe"
   Delete "$INSTDIR\fire-maker.new.exe"
+  Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APPNAME}.lnk"

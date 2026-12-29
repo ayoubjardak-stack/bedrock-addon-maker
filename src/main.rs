@@ -3,14 +3,17 @@
 mod ai;
 mod app;
 mod art;
+mod blockbench;
 mod check;
 mod content;
 mod editor;
 mod files;
 mod gameart;
+mod geo;
 mod import;
 mod install;
 mod mcp;
+mod model_designs;
 mod model_templates;
 mod painter;
 mod picker;
