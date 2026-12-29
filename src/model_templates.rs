@@ -173,7 +173,22 @@ pub fn texture_for(key: &str) -> Pixels {
             let idx = tile_y * 2 + tile_x;
             let active = idx < p.cubes.len();
             let edge = x % 128 < 2 || x % 128 > 125 || y % 64 < 2 || y % 64 > 61;
-            let base = if active { p.color } else { [40, 44, 50, 255] };
+            let base = if !active {
+                [40, 44, 50, 255]
+            } else {
+                match (key, idx) {
+                    ("car", 2..=5) => [35, 39, 46, 255],
+                    ("car", 6..=7) => [215, 230, 235, 255],
+                    ("plane", 4) => [70, 145, 205, 255],
+                    ("helicopter", 4..=5) => [45, 55, 65, 255],
+                    ("train", 3..=6) => [45, 48, 54, 255],
+                    ("rocket", 3..=5) => [205, 75, 55, 255],
+                    ("robot", 2..=3) => [70, 210, 205, 255],
+                    ("house", 1..=3) => [115, 72, 44, 255],
+                    ("house", 4..=5) => [100, 175, 210, 255],
+                    _ => p.color,
+                }
+            };
             let color = if edge {
                 [20, 24, 30, 255]
             } else if (x + y + idx * 7) % 17 == 0 {
