@@ -38,7 +38,9 @@ fn main() -> eframe::Result {
     update::clean_up();
     // Ayub's flame picture, scaled up with sharp pixels.
     let icon = art::Pixels::from_png(include_bytes!("../assets/icon.png")).map(|p| p.scaled(4)).unwrap_or_else(|| art::iso_block(64));
-    let options = eframe::NativeOptions {
+    // Windows changes the options below for the embedded browser.
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Fire Maker")
             // Opens filling the screen, so nothing is cut off on smaller screens.
