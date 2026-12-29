@@ -2409,7 +2409,7 @@ impl AddonMakerApp {
                     let size = ui.available_size();
                     let _response = webview.ui(ui, size);
                 } else {
-                    Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(18.0).show(ui, |ui| {
+                    Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(Margin::same(18)).show(ui, |ui| {
                         ui.label(RichText::new("Embedded Blockbench is unavailable in this build.").strong().color(TEXT));
                         ui.add_space(6.0);
                         ui.label(RichText::new(self.blockbench_error.as_deref().unwrap_or("The browser engine could not be started.")).color(MUTED));
