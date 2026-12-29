@@ -2182,6 +2182,7 @@ impl AddonMakerApp {
                 }
             });
             section(ui, "Minecraft pictures");
+            ui.label(RichText::new("These same Minecraft item textures are used for the icons inside Fire Maker. The Fire Maker application icon is unchanged.").size(12.5).color(MUTED));
             let (found, count, searching, report) = {
                 let st = crate::gameart::store();
                 (st.game.as_ref().map(|g| g.root.clone()), st.game.as_ref().map(|g| g.item_count()).unwrap_or(0), st.searching, st.report.clone())
