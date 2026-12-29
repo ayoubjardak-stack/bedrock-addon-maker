@@ -62,11 +62,28 @@ struct PickerState {
     cat: usize,
     /// Category to scroll to on the next frame.
     jump: Option<usize>,
+    /// User templates are loaded once when the picker opens, not on every frame.
+    extra_categories: Vec<crate::picker::Category>,
 }
 
 fn catalog() -> &'static [crate::picker::Category] {
     static CAT: std::sync::OnceLock<Vec<crate::picker::Category>> = std::sync::OnceLock::new();
     CAT.get_or_init(crate::picker::catalog)
+}
+
+fn user_template_categories(root: &Path) -> Vec<crate::picker::Category> {
+    let templates = crate::model_templates::list_user_templates(root);
+    if templates.is_empty() {
+        return Vec::new();
+    }
+    vec![crate::picker::Category {
+        name: "Your templates",
+        entries: templates.into_iter().map(|template| crate::picker::Entry {
+            name: Box::leak(template.name.into_boxed_str()),
+            about: "Your saved Blockbench model. Select it to copy it into this add-on.",
+            make: crate::picker::Make::UserModel(template.geometry_path),
+        }).collect(),
+    }]
 }
 
 /// App settings, kept outside the workspace so the workspace itself can move.
@@ -1202,9 +1219,10 @@ impl AddonMakerApp {
             Part::Recipe => "Recipe",
         };
         let cat = catalog().iter().position(|c| c.name == cat_name).unwrap_or(0);
+        let extra_categories = self.ws.as_ref().map(|ws| user_template_categories(&ws.root)).unwrap_or_default();
         self.selected = Some(slug.clone());
         self.tab = Tab::Creator;
-        self.view = View::Picker(PickerState { slug, search: String::new(), tier: "iron".into(), cat, jump: Some(cat) });
+        self.view = View::Picker(PickerState { slug, search: String::new(), tier: "iron".into(), cat, jump: Some(cat), extra_categories });
     }
 
     /// The picture of a Select item tile, made once and kept. The bool says it's a block (drawn in 3D).
@@ -1226,20 +1244,8 @@ impl AddonMakerApp {
 
     fn picker(&mut self, ui: &mut Ui, ctx: &egui::Context, st: &mut PickerState, actions: &mut Vec<Action>) {
         let mut cats = catalog().to_vec();
+        cats.extend(st.extra_categories.iter().cloned());
         let template_root = self.ws.as_ref().map(|ws| ws.root.clone());
-        if let Some(root) = &template_root {
-            let user_templates = crate::model_templates::list_user_templates(root);
-            if !user_templates.is_empty() {
-                cats.push(crate::picker::Category {
-                    name: "Your templates",
-                    entries: user_templates.into_iter().map(|t| crate::picker::Entry {
-                        name: Box::leak(t.name.into_boxed_str()),
-                        about: "Your saved Blockbench model. Select it to copy it into this add-on.",
-                        make: crate::picker::Make::UserModel(t.geometry_path),
-                    }).collect(),
-                });
-            }
-        }
         let q = st.search.trim().to_lowercase();
         let matches = |e: &crate::picker::Entry| q.is_empty() || e.name.to_lowercase().contains(&q) || e.about.to_lowercase().contains(&q);
         let tex: Vec<Vec<(TextureId, bool)>> =
@@ -1268,6 +1274,7 @@ impl AddonMakerApp {
                         let texture = rfd::FileDialog::new().add_filter("PNG texture (optional)", &["png"]).pick_file();
                         match crate::model_templates::save_user_template(root, &geometry, texture.as_deref()) {
                             Ok(path) => {
+                                st.extra_categories = template_root.as_deref().map(user_template_categories).unwrap_or_default();
                                 self.toast(ctx, format!("Saved model template: {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
                                 ctx.request_repaint();
                             }
