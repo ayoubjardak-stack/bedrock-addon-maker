@@ -2330,6 +2330,44 @@ impl AddonMakerApp {
 
     fn editor_view(&mut self, ui: &mut Ui, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let view = std::mem::replace(&mut self.view, View::Home);
+        let view = match view {
+            View::Blockbench(editor) => {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if button(ui, Look::Outline, Some(Icon::Back), "Back to model editor", 0.0, 36.0).clicked() {
+                        self.view = View::Part(editor);
+                    }
+                    if button(ui, Look::Ghost, Some(Icon::Up), "Reload Blockbench", 0.0, 36.0).clicked() {
+                        if let Some(webview) = self.blockbench.as_mut() {
+                            webview.reload();
+                        }
+                    }
+                    ui.label(RichText::new("Blockbench is running inside Fire Maker.").size(12.5).color(MUTED));
+                });
+                ui.add_space(8.0);
+                if matches!(self.view, View::Home) {
+                    if let Some(webview) = self.blockbench.as_mut() {
+                        let size = ui.available_size();
+                        let _response = webview.ui(ui, size);
+                    } else {
+                        Frame::NONE.fill(SURFACE).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(18.0).show(ui, |ui| {
+                            ui.label(RichText::new("Embedded Blockbench is unavailable in this build.").strong().color(TEXT));
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(self.blockbench_error.as_deref().unwrap_or("The browser engine could not be started.")).color(MUTED));
+                            ui.add_space(10.0);
+                            if button(ui, Look::Outline, Some(Icon::Open), "Return to model editor", 0.0, 34.0).clicked() {
+                                self.view = View::Part(editor);
+                            }
+                        });
+                    }
+                }
+                if matches!(self.view, View::Home) {
+                    self.view = View::Blockbench(editor);
+                }
+                return;
+            }
+            other => other,
+        };
         let slug = match &view {
             View::Part(e) => e.slug.clone(),
             View::Pack(p) => p.slug.clone(),
@@ -2354,6 +2392,7 @@ impl AddonMakerApp {
         }
         ui.add_space(10.0);
         let mut view = view;
+        let mut open_blockbench: Option<PathBuf> = None;
         match &mut view {
             View::Part(ed) => match ed.ui(ui, &addon) {
                 EditorAction::None => {}
@@ -2367,6 +2406,9 @@ impl AddonMakerApp {
                     if let Some(id) = ed.old_id.clone() {
                         actions.push(Action::Dialog(Dialog::ConfirmDetach(slug.clone(), ed.draft.part(), id)));
                     }
+                }
+                EditorAction::OpenBlockbench(path) => {
+                    open_blockbench = Some(path);
                 }
                 EditorAction::Save => {
                     let Some(ws) = self.ws.as_mut() else { return };
@@ -2452,11 +2494,19 @@ impl AddonMakerApp {
                 FilesAction::Error(e) => self.toast(ctx, e, true),
             },
             View::Picker(st) => self.picker(ui, ctx, st, actions),
-            View::Home => {}
+            View::Blockbench(_) | View::Home => {}
         }
-        // Only put the view back if nothing replaced it meanwhile.
-        if matches!(self.view, View::Home) {
-            self.view = view;
+        // Move the current entity editor into the Blockbench workspace without losing its state.
+        match (open_blockbench, view) {
+            (Some(path), View::Part(editor)) => {
+                self.load_blockbench_model(&path, ctx);
+                self.view = View::Blockbench(editor);
+            }
+            (_, other) => {
+                if matches!(self.view, View::Home) {
+                    self.view = other;
+                }
+            }
         }
     }
 
