@@ -242,6 +242,8 @@ enum Dialog {
     ConfirmRestore(String, PathBuf, String),
     /// Add-ons deleted in the last 30 days.
     Deleted,
+    /// Make a material set in this add-on.
+    MaterialSet(String, crate::sets::SetForm),
 }
 
 /// The AI helper while it works, and what it did.
@@ -264,6 +266,7 @@ enum Action {
     DeleteFolderNow(String),
     DeletePartNow(String, Part, String),
     BackupNow(String),
+    MakeSet(String, crate::sets::SetForm),
     RestoreBackup(String, PathBuf),
     RestoreDeleted(PathBuf),
     DetachNow(String, Part, String),
@@ -1028,6 +1031,62 @@ impl AddonMakerApp {
                         self.view = View::Home;
                     }
                 }
+                Action::MakeSet(slug, form) => {
+                    let Some(addon) = ws.get(&slug).cloned() else { continue };
+                    let made = match crate::sets::make(&form, &addon.meta.namespace) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            self.toast(ctx, e, true);
+                            continue;
+                        }
+                    };
+                    let _ = ws.backup(&slug, "before material set");
+                    let mut names = vec![];
+                    let mut error = None;
+                    // The material's own id is used by every recipe, so it must stay free.
+                    let mat_id = made.items[0].id.clone();
+                    if addon.meta.id_taken(Part::Item, &mat_id, None) {
+                        self.toast(ctx, format!("This add-on already has something with the id \"{mat_id}\". Pick another material name."), true);
+                        continue;
+                    }
+                    for mut it in made.items {
+                        if let Some(a) = ws.get(&slug) {
+                            if it.id != mat_id {
+                                it.id = free_id(a, Part::Item, &it.display_name);
+                            }
+                        }
+                        let n = it.display_name.clone();
+                        match ws.save_part(&slug, None, PartDef::Item(it)) {
+                            Ok(_) => names.push(n),
+                            Err(e) => error = Some(e),
+                        }
+                    }
+                    if let Some(mut b) = made.ore {
+                        if let Some(a) = ws.get(&slug) {
+                            b.id = free_id(a, Part::Block, &b.display_name);
+                        }
+                        let n = b.display_name.clone();
+                        match ws.save_part(&slug, None, PartDef::Block(b.clone())) {
+                            Ok(_) => {
+                                names.push(n);
+                                if let Some(a) = ws.get(&slug) {
+                                    for (_, path) in a.textures_of(&PartDef::Block(b.clone())) {
+                                        let _ = crate::safety::write_atomic(&path, crate::sets::ore_texture(&b, &form.color).png());
+                                    }
+                                }
+                            }
+                            Err(e) => error = Some(e),
+                        }
+                    }
+                    self.view = View::Home;
+                    self.selected = Some(slug.clone());
+                    self.issue_counts.remove(&slug);
+                    self.images.clear();
+                    match error {
+                        Some(e) => self.toast(ctx, e, true),
+                        None => self.toast(ctx, format!("Made {} things: {}", names.len(), names.join(", ")), false),
+                    }
+                }
                 Action::BackupNow(slug) => {
                     let r = ws.backup(&slug, "made by you").map(|_| ());
                     self.report(ctx, r, "Backup made");
@@ -1091,6 +1150,9 @@ impl AddonMakerApp {
                                 self.apply(ctx, vec![Action::AddItem(slug, Box::new(def))]);
                             }
                             return;
+                        }
+                        Make::MaterialSet => {
+                            self.dialog = Dialog::MaterialSet(slug.clone(), crate::sets::SetForm::default());
                         }
                         Make::ArmorSet(t) => {
                             let mut made = vec![];
@@ -3178,6 +3240,59 @@ impl AddonMakerApp {
                 match resp {
                     Some(true) => {
                         actions.push(Action::RestoreBackup(slug.clone(), zip.clone()));
+                        keep = false;
+                    }
+                    Some(false) => keep = false,
+                    None => {}
+                }
+            }
+            Dialog::MaterialSet(slug, form) => {
+                let resp = modal(ctx, "material_set", "Make a material set", |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("One new material and everything made from it, with textures in its colour and crafting recipes.").color(MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    field(ui, "Material name", &mut form.name, "Ruby", true);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Colour").color(MUTED));
+                        let c = crate::art::parse_hex(&form.color);
+                        let mut rgb = [c[0], c[1], c[2]];
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            form.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                        }
+                        ui.add_space(16.0);
+                        ui.label(RichText::new("Strong as").color(MUTED));
+                        egui::ComboBox::from_id_salt("set_strength")
+                            .selected_text(match form.strength.as_str() {
+                                "iron" => "Iron",
+                                "netherite" => "Netherite",
+                                _ => "Diamond",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut form.strength, "iron".to_string(), "Iron");
+                                ui.selectable_value(&mut form.strength, "diamond".to_string(), "Diamond");
+                                ui.selectable_value(&mut form.strength, "netherite".to_string(), "Netherite");
+                            });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("The material is a").color(MUTED));
+                        ui.radio_value(&mut form.material, "gem".to_string(), "gem");
+                        ui.radio_value(&mut form.material, "ingot".to_string(), "ingot");
+                    });
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut form.tools, "Tools: pickaxe, axe, shovel and hoe");
+                    ui.checkbox(&mut form.sword, "Sword");
+                    ui.checkbox(&mut form.armor, "Armor: helmet, chestplate, leggings and boots");
+                    ui.checkbox(&mut form.ore, "Ore block that drops the material");
+                    dialog_buttons(ui, "Make it")
+                });
+                match resp {
+                    Some(true) => {
+                        actions.push(Action::MakeSet(slug.clone(), form.clone()));
                         keep = false;
                     }
                     Some(false) => keep = false,

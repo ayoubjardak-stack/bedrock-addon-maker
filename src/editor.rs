@@ -452,7 +452,7 @@ impl PartEditor {
         });
 
         let look = |d: &PartDef| match d {
-            PartDef::Item(x) => format!("{}/{}/{}", x.template, x.tier, x.armor_slot),
+            PartDef::Item(x) => format!("{}/{}/{}/{}", x.template, x.tier, x.armor_slot, x.color),
             _ => String::new(),
         };
         if self.is_new() && (before.id() != self.draft.id() || look(&before) != look(&self.draft)) && !self.painters.iter().any(|(_, p)| p.dirty) {
@@ -767,6 +767,12 @@ impl PartEditor {
                         ],
                     );
                 });
+                if x.tier == "custom" {
+                    card_row(ui, "Material colour", |ui| {
+                        color_hex(ui, &mut x.color);
+                        ui.label(RichText::new("for the drawn texture").size(12.0).color(MUTED));
+                    });
+                }
             }
         }) {
             x.tool = if on { "pickaxe".into() } else { String::new() };
@@ -1732,5 +1738,14 @@ fn version(ui: &mut Ui, v: &mut [u32; 3]) {
         if i < 2 {
             ui.label(".");
         }
+    }
+}
+
+/// A colour button for a "#rrggbb" setting.
+fn color_hex(ui: &mut Ui, hex: &mut String) {
+    let c = if hex.trim().is_empty() { [214, 48, 49, 255] } else { art::parse_hex(hex) };
+    let mut rgb = [c[0], c[1], c[2]];
+    if ui.color_edit_button_srgb(&mut rgb).changed() {
+        *hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
     }
 }

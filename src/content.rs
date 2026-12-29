@@ -52,6 +52,8 @@ pub struct ItemDef {
     pub template: String,
     /// Material of a tool, weapon or armor piece: wood, stone, iron, gold, diamond, netherite, leather, chain or custom.
     pub tier: String,
+    /// Colour of a custom material, like "#d63031", for its drawn textures. "" uses the default.
+    pub color: String,
     /// Mines faster with: "", pickaxe, axe, shovel, hoe, paxel, sword or shears.
     pub tool: String,
     pub dig_speed: f32,
@@ -145,6 +147,7 @@ impl Default for ItemDef {
             fuel: 0.0,
             template: String::new(),
             tier: String::new(),
+            color: String::new(),
             tool: String::new(),
             dig_speed: 6.0,
             weapon: false,

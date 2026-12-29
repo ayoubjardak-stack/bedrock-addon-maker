@@ -1113,6 +1113,9 @@ fn icon_map(key: &str) -> &'static [&'static str] {
 }
 
 fn icon_colors(item: &ItemDef) -> [Rgba; 3] {
+    if item.tier == "custom" && !item.color.trim().is_empty() {
+        return crate::sets::shades(&item.color);
+    }
     if let Some(t) = tier_for(item) {
         return t.colors;
     }

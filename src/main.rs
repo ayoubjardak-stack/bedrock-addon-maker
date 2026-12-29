@@ -19,6 +19,7 @@ mod painter;
 mod picker;
 mod project;
 mod safety;
+mod sets;
 mod templates;
 mod update;
 mod widgets;

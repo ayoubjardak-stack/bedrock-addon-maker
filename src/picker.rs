@@ -30,6 +30,8 @@ pub enum Make {
     Model(&'static str),
     /// A model imported into the user's own template library.
     UserModel(PathBuf),
+    /// A material with its tools, sword, armor and ore.
+    MaterialSet,
 }
 
 #[derive(Clone)]
@@ -78,6 +80,14 @@ pub fn catalog() -> Vec<Category> {
     foods.push(e("Carrot", "A quick snack.", Drawn("carrot", "Carrot")));
     foods.push(e("Steak", "Cooked meat that fills 8 hunger points.", Drawn("steak", "Steak")));
     vec![
+        Category {
+            name: "Material set",
+            entries: vec![e(
+                "Material set",
+                "A new material, like Ruby, with its tools, sword, armor and ore in one go, all in its colour and with crafting recipes.",
+                MaterialSet,
+            )],
+        },
         Category { name: "Combat", entries: from_templates("Weapons") },
         Category { name: "Tools", entries: from_templates("Tools") },
         Category {
@@ -738,6 +748,12 @@ pub fn picture(make: &Make, tier: &str) -> Pic {
         Make::Tick => Pic::Flat(map_pic("function").unwrap()),
         Make::Scripts => Pic::Flat(map_pic("scripts").unwrap()),
         Make::Model(key) => Pic::Flat(crate::model_templates::preview_icon(key)),
+        Make::MaterialSet => {
+            let mut it = templates::build("sword", "diamond");
+            it.tier = "custom".into();
+            it.color = "#d63031".into();
+            Pic::Flat(templates::icon(&it))
+        }
         Make::UserModel(path) => {
             let pic = crate::model_templates::user_preview(path).unwrap_or_else(|| crate::model_templates::preview_icon("robot"));
             Pic::Flat(pic)
